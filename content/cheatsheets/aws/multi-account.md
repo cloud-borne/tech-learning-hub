@@ -13,7 +13,7 @@ toc: true
 draft: false
 ---
 
-One AWS account is a useful starting point. A well-designed **account portfolio** is how a growing team gives workloads room to move without giving risk room to spread.
+One AWS account is a useful starting point. A well-designed **account portfolio** is how a team gives workloads room to grow without giving risk room to spread.
 
 <!--more-->
 

@@ -29,6 +29,12 @@ This project turns a pizza🍕order into a small, observable event-driven workfl
 
 It is a learning project, but the architecture uses patterns found in production systems - managed services, asynchronous events, small functions, and infrastructure described as code.
 
+Here's the GitHub project: https://github.com/cloud-borne/pizza-tracking
+
+{{% callout note %}}
+This project uses AWS services not entirely in free tier and would incur charges as per usage.
+{{% /callout %}}
+
 ## Architecture
 
 We would be using an event-driven architecture which uses events to start and communicate between decoupled services and is common in modern applications built with microservices.
