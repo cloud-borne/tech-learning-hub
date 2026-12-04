@@ -11,21 +11,33 @@ toc: true
 draft: false
 ---
 
-**Generative AI** uses machine-learning models to create new content, such as text, code, images, audio, and video.
+Generative new content
 
 <!--more-->
 
 ## 🔎 Overview
 
-Many generative AI applications use **foundation models (FMs)**: large machine-learning models pretrained on broad datasets. FMs are a starting point for applications; teams can use them directly, ground responses in external data, or customize supported models for a task.
+**Generative AI** is AI that creates new content (text, code, images, audio, video) instead of only classifying or predicting from existing data. You give it a **prompt**, and it generates a response.
+ 
+###### How it works, in short:
+ 
+1. A **foundation model** (FM) is trained once on a very large amount of data. This is expensive and is done by the model provider, such as Amazon, Anthropic, Meta, or Mistral.
+2. Training adjusts billions of numbers called **weights**. Those weights are where the model's general knowledge and skills are stored.
+3. When you use the model (**inference**), the weights are frozen. The model reads your prompt as **tokens** (small chunks of text) and predicts the most likely next token, over and over, until the response is complete.
+ 
+A **large language model (LLM)** is a foundation model specialized for text. Many modern models are **multimodal**, meaning they can also work with images, audio, or video.
+
+---
 
 ## 🧱 AWS Generative AI Stack
 
 The stack has three layers: 
 
-1. user-facing applications
-2. services for building generative AI applications 
-3. infrastructure used to build and run models
+| Layer | AWS offering | 
+|---|---|
+| **Applications** | Amazon Quick, Kiro (and legacy Q Developer) | 
+| **Models and tooling** | Amazon Bedrock (FMs, Knowledge Bases, custom models, Guardrails) | 
+| **Build-your-own** | Amazon SageMaker, plus AWS Trainium and Inferentia chips | 
 
 ![AWS generative AI stack](/images/uploads/AWS-GenerativeAI-stack.jpg)
 
@@ -33,20 +45,21 @@ The stack has three layers:
 {{% tab name="Applications" %}}
 The top layer contains tools people use directly. 
 
-- `Amazon Quick` supports research, knowledge work, automation, analytics, and app building. 
+- **Amazon Q** in `Amazon Connect` provides improved customer service in contact centers. This integration helps customer service agents deliver more effective support by detecting customer issues and delivering real-time, personalized responses. Agents provide better customer service through real-time conversations enhanced with relevant company content.
+- **Amazon Q** in `Quick Sight` helps customers who are seeking data-driven insights to make better decisions faster. This integration accelerates decision-making by helping business analysts and business users create meaningful visualizations, build comprehensive dashboards, and develop engaging data stories.  
+- **Amazon Q** in `AWS Supply Chain` enhances visibility across your customer's supply chain operations. This integration reduces the complexity of supply chain management by simplifying information access and system configuration. 
+
+{{% callout note %}}
+
+Connecting **Amazon Q** to your own data sources is one of its main features, and it works through connectors that index your content so Q can answer questions grounded in it. It ships with 40+ managed connectors, including S3, SharePoint, Salesforce, ServiceNow, Confluence, Jira, Slack, Google Drive, Gmail, Zendesk, Box, Dropbox, and relational databases.
+
+{{% /callout %}}
+
 - `Kiro` supports AI-assisted software development, including spec-driven workflows.  
-- `Amazon Q` Developer provides assistance for building and operating AWS applications; 
-
->AWS has announced that support for its IDE plugins ends on April 30, 2027, so check the current notice before choosing it for a new workflow.
-
-| Product | Typical use |
-|---|---|
-| Amazon Q Developer | AWS development help, code chat and completion, security scanning, and code upgrades |
-| Amazon Quick | Business research, connected-data questions, automation, and analytics |
-| Kiro | Software development with specs, agents, and code workflows |
 
 {{% /tab %}}
 {{% tab name="Models and tools" %}}
+
 ```Amazon Bedrock``` provides API access to foundation models and managed capabilities for building generative AI applications, including model evaluation, knowledge bases, and model customization. 
 
 Bedrock supports 100+ foundation models from providers including Amazon, Anthropic, DeepSeek, Moonshot AI, MiniMax, OpenAI, and xAI. You can swap models through one API, with the same IAM, KMS, VPC endpoints, CloudWatch, and CloudTrail integration across all of them.
@@ -74,6 +87,118 @@ response = client.converse(
 {{% /tab %}}
 {{< /tabs >}}
 
+---
+
+## 🖋️ Types of Foundation Models (FMs)
+ 
+Think **input → output**.
+ 
+| Type | In → Out | Used for | Examples |
+|---|---|---|---|
+| **Text-to-text (LLM)** | Text → Text | Chat, summarize, translate, code | Claude, Llama, Mistral, Amazon Nova |
+| **Text-to-embeddings** | Text → Vector | Semantic search, RAG | Titan Text Embeddings, Cohere Embed |
+| **Text-to-image** | Text → Image | Image creation/editing | Titan Image Generator, Nova Canvas |
+| **Multimodal** | Multiple types in/out | Read charts, docs, photos | Claude, Nova Pro/Lite, Titan Multimodal Embeddings |
+| **Text-to-video** | Text → Video | Video generation | Nova Reel |
+ 
+> "Multimodal" describes the *range* of data types, while the others describe the *output*. They overlap: image + question in, text out is both multimodal and text-to-text.
+ 
+---
+
+## λ Amazon Bedrock: The Essentials
+ 
+Fully managed, **serverless** access to foundation models from multiple providers through a **single API**. No servers to size or patch.
+ 
+📎 [Amazon Bedrock](https://aws.amazon.com/bedrock/)
+ 
+```mermaid
+flowchart LR
+    APP["Your app"] --> API["Bedrock API"]
+    API --> M1["Anthropic Claude"]
+    API --> M2["Meta Llama"]
+    API --> M3["Amazon Nova / Titan"]
+    API --> M4["Mistral, Cohere,<br/>Stability AI, others"]
+    API -.-> F["Knowledge Bases · Agents · Guardrails"]
+```
+ 
+**Toolbox**
+ 
+| Feature | What it does | Remember it as |
+|---|---|---|
+| **Model access** | Call many FMs through one API; swap models with minimal code change | "One API, many models" |
+| **Knowledge Bases** | Managed RAG (chunk, embed, store, retrieve) | "Bring your docs" |
+| **Agents** | Let a model plan steps and call your APIs/tools | "Do things, not just talk" |
+| **Guardrails** | Filter harmful content, block topics, redact PII | "Safety rails" |
+| **Model customization** | Fine-tuning and continued pre-training on supported models | "Adapt the model" |
+| **Model evaluation** | Compare models on quality and other metrics | "Pick the best fit" |
+ 
+**Pricing modes**
+- **On-demand:** pay per token (input + output). Best for variable or spiky usage.
+- **Batch:** discounted, for non-urgent bulk jobs.
+- **Provisioned Throughput:** reserved capacity for steady, high-volume workloads. **Required to run a customized model.**
+ 
+**Security basics:** encryption with KMS, private connectivity with VPC endpoints (PrivateLink), IAM-based access control. AWS states your prompts and outputs aren't used to train the base models.
+ 
+---
+ 
+## 🕸️ Amazon SageMaker: The Essentials
+ 
+A full **ML platform** for the whole lifecycle: prepare data, build, train, tune, deploy, and monitor models. 
+ 
+📎 [Amazon SageMaker](https://aws.amazon.com/sagemaker/)
+ 
+```mermaid
+flowchart LR
+    P["Prepare data<br/>Data Wrangler, Ground Truth,<br/>Feature Store"] --> B["Build<br/>Studio, notebooks,<br/>JumpStart"] --> T["Train and tune<br/>Training jobs, tuning,<br/>HyperPod"] --> D["Deploy<br/>Endpoints, batch"] --> M["Monitor<br/>Model Monitor, Clarify"]
+    PL["Pipelines + Model Registry (MLOps)"] -.-> T
+    PL -.-> D
+```
+ 
+**Toolbox**
+ 
+| Stage | Tool | What it does |
+|---|---|---|
+| Prepare | **Ground Truth** | Build **labeled** datasets (humans and/or ML-assisted) |
+| Prepare | **Data Wrangler** | Clean and transform data |
+| Prepare | **Feature Store** | Store and reuse ML features |
+| Build | **Studio / notebooks** | IDE and notebooks for development |
+| Build | **JumpStart** | Catalog of pretrained models to deploy or fine-tune |
+| Build | **Canvas** | No-code ML for analysts |
+| Train | **Training jobs + built-in algorithms** | XGBoost, Linear Learner, K-Means, PCA, Random Cut Forest, and more |
+| Train | **Automatic model tuning** | Hyperparameter search |
+| Train | **HyperPod** | Resilient clusters for large-scale training |
+| Deploy | **Endpoints** | Real-time, serverless, and asynchronous inference |
+| Deploy | **Batch transform** | Offline predictions on large datasets |
+| Operate | **Pipelines, Model Registry** | MLOps: automate, version, approve |
+| Operate | **Model Monitor, Clarify** | Detect drift; check bias and explainability |
+ 
+- **What you control:** instance types, your own training code and containers, hyperparameters, endpoint scaling, VPC placement.
+- **What AWS handles:** provisioning and tearing down clusters, host operations, patching, built-in tooling.
+ 
+> **Exam shortcut:** 
+> - *labeled data creation* → Ground Truth. 
+> - *Pretrained model catalog* → JumpStart. 
+> - *MLOps / model versioning* → Pipelines + Model Registry. 
+> - *Bias or explainability* → Clarify.
+ 
+---
+ 
+## 🆚 Bedrock vs SageMaker
+ 
+| | **Bedrock** | **SageMaker** |
+|---|---|---|
+| Focus | *Consume* foundation models | *Build and operate* ML models |
+| Infrastructure | Serverless | You pick instances |
+| Customization | Prompting, RAG, limited fine-tuning | Full training and fine-tuning control |
+| Good for | Adding gen AI to an app fast | Custom models, traditional ML (fraud, forecasting) |
+| Pricing | Per token / provisioned throughput | Per instance hour |
+| Skills needed | Low | Higher |
+ 
+> **They overlap a little** - SageMaker JumpStart offers pretrained models you can deploy or fine-tune, which is close to Bedrock territory.
+> 
+> Rule of thumb:
+> **start with Bedrock**; move to SageMaker when you need a model Bedrock lacks, deeper customization, or control over hosting. Many teams use both.
+ 
 ## 🧩 Customize a Foundation Model
 
 Two common approaches solve different problems. **RAG** retrieves external information at request time; **fine-tuning** updates a supported model using examples. They can also be combined.
@@ -176,30 +301,24 @@ Fine-tuning can encourage a format or tone, but it does not guarantee valid JSON
 
 {{< /accordion >}}
 
-###### What are "weights"?
+---
 
-A neural network is a huge set of numbers (billions of them) that determine how it turns input into output. These numbers are the **weights**, also called parameters.
+###### Embeddings & RAG
 
-- During **training**, the weights are adjusted over and over until the model gets good at predicting text. That's where its general knowledge and skills are stored.
-- During **inference** (when you chat with it), the weights are **frozen**. They are only read, never changed.
-
-So "the model's weights don't change" means that after your question, the model is exactly the same as before. It hasn't absorbed your handbook. It only used the text in its prompt (its context window) for that response.
-
-**Fine-tuning** is the opposite: it runs more training on your data, which *does* change the weights, so the information or behavior gets baked into the model itself.
-
-An analogy: weights are what the model has *studied*, and the prompt is the *open-book notes* on the desk during the exam. RAG hands it the right notes. Fine-tuning makes it study more.
-
-##### Where do vectors come in?
-
-The hard part of RAG is step 1: how do you find the right passages among thousands? Keyword search fails when wording differs. The handbook might say "maternity and paternity entitlement" while the user wrote "parental leave." Vectors solve this by searching on **meaning**.
-
-###### Embeddings
-
-An **embedding model** converts a piece of text into a list of numbers (a vector), typically hundreds or thousands of dimensions long. Texts with similar meaning get vectors that point in similar directions.
+An **Embedding model** converts a piece of text into a list of numbers (a vector), typically hundreds or thousands of dimensions long. Texts with similar meaning get vectors that point in similar directions.
 
 ![Embeddings](/images/uploads/text-to-embeddings.png)
 
+The hard part of RAG is the first step: how do you find the right passages among thousands? Keyword search fails when wording differs. The handbook might say "maternity and paternity entitlement" while the user wrote "parental leave." Vectors solve this by searching on **meaning**.
+
 ###### The full pipeline
+
+```mermaid
+flowchart LR
+    D["Documents"] --> C["Chunk"] --> E1["Embed"] --> V[("Vector store")]
+    Q["User question"] --> E2["Embed<br/>(same model!)"] --> S["Similarity search"]
+    V --> S --> P["Top chunks + question"] --> L["LLM"] --> A["Grounded answer"]
+```
 
 **Indexing (done ahead of time):**
 
@@ -229,6 +348,130 @@ Pure vector search can miss exact terms like product codes, error IDs, or names 
 
 The LLM does the *writing*, and vectors do the *finding*. In Amazon Bedrock Knowledge Bases, all of this (chunking, embedding, storing, retrieving) is handled as a managed service.
 
+**Other embedding uses:** recommendations, clustering, deduplication, classifier features, anomaly detection.
+ 
+**AWS pieces:** 
+
+- Knowledge Bases for Amazon Bedrock handles chunking, embedding, and storage (OpenSearch Serverless, Aurora pgvector, Pinecone, etc.). 
+
+- `RetrieveAndGenerate` does retrieval + generation in one call; `Retrieve` returns just the chunks.
+ 
+📎 [Bedrock Knowledge Bases](https://docs.aws.amazon.com/bedrock/latest/userguide/knowledge-base.html)
+ 
+---
+
+###### What are "weights"?
+
+A neural network is a huge set of numbers (billions of them) that determine how it turns input into output. These numbers are the **weights**, also called parameters.
+
+- During **training**, the weights are adjusted over and over until the model gets good at predicting text. That's where its general knowledge and skills are stored.
+- During **inference** (when you chat with it), the weights are **frozen**. They are only read, never changed.
+
+So "the model's weights don't change" means that after your question, the model is exactly the same as before. It hasn't absorbed your handbook. It only used the text in its prompt (its context window) for that response.
+
+**Fine-tuning** is the opposite: it runs more training on your data, which *does* change the weights, so the information or behavior gets baked into the model itself.
+
+An analogy: weights are what the model has *studied*, and the prompt is the *open-book notes* on the desk during the exam. RAG hands it the right notes. Fine-tuning makes it study more.
+
+---
+
 ## 🖥️ Compute for AI Workloads
 
 The infrastructure layer supplies compute for machine-learning development and workloads. **SageMaker AI** offers managed tools and infrastructure; **Trainium**, **Inferentia**, and **GPUs** are hardware choices for supported training and inference workloads. Compare availability, performance, and cost for the specific model and workload.
+
+###### Custom Silicon: Trainium & Inferentia
+ 
+> **Trainium trains. Inferentia infers.**
+ 
+| Chip | Purpose | Instances |
+|---|---|---|
+| **AWS Trainium** | Training | Trn1 / Trn2 |
+| **AWS Inferentia** | Inference | Inf1 / Inf2 |
+ 
+- ✅ **Full control** (regular EC2): choose instance, networking, scaling, containers, serving framework, and bring your own model.
+- ⚠️ **Catch:** you use the **AWS Neuron SDK** (supports PyTorch and JAX). **CUDA code doesn't run here**, and not every model/operator is equally supported.
+- Can also be used *through* SageMaker if you want managed training and endpoints.
+ 
+<details>
+<summary>🔧 What about SageMaker HyperPod?</summary>
+ 
+A special case for large-scale training with persistent clusters and more direct node access. It's closer to the EC2 end of the spectrum, but it isn't the SageMaker default.
+ 
+</details>
+
+###### AI Services Quick-Match
+ 
+| Need | Service | One-liner |
+|---|---|---|
+| Speech → text | **Transcribe** | Batch + streaming ASR, diarization, PII redaction |
+| Text → speech | **Polly** | Text-to-speech |
+| Translate text | **Translate** | Text → text across languages |
+| Understand text | **Comprehend** | Sentiment, entities, key phrases |
+| Analyze images/video | **Rekognition** | Faces, objects, moderation |
+| Label training data | **SageMaker Ground Truth** | Human/ML-assisted labeling |
+ 
+**Transcribe highlights:** custom vocabulary, vocabulary filtering, timestamps + confidence scores, and **Call Analytics** for contact centers.
+ 
+**Common pipelines**
+ 
+```mermaid
+flowchart LR
+    A["Audio"] --> T["Transcribe"]
+    T --> C["Comprehend<br/>sentiment, entities"]
+    T --> TR["Translate<br/>subtitles"]
+    T --> B["Bedrock<br/>summary / Q&A"]
+```
+
+---
+
+## 🔚 Summary
+
+```mermaid
+flowchart TD
+    Start["What do you need?"] --> Q1{"Ready-made assistant<br/>over company data?"}
+    Q1 -->|Yes| QB["Amazon Q Business / Quick"]
+    Q1 -->|No| Q2{"Use a foundation model<br/>via API?"}
+    Q2 -->|Yes| BR["Amazon Bedrock<br/>(+ Knowledge Bases for RAG)"]
+    Q2 -->|No| Q3{"Custom model training<br/>or traditional ML?"}
+    Q3 -->|Managed| SM["Amazon SageMaker"]
+    Q3 -->|Full infra control| EC2["EC2 with Trainium / Inferentia"]
+```
+ 
+---
+ 
+## 📖 Last-Minute Flashcards 
+ 
+<details>
+<summary>Is a model's knowledge updated by RAG?</summary>
+No. RAG supplies context at inference time; weights stay unchanged.
+</details>
+ 
+<details>
+<summary>Why is LLM pre-training "self-supervised"?</summary>
+The training target (the next word) comes from the data itself, so no human labels are needed.
+</details>
+ 
+<details>
+<summary>Can an embeddings model write answers?</summary>
+No. It only outputs vectors, so pair it with an LLM for natural-language answers.
+</details>
+ 
+<details>
+<summary>Which service gives the most infrastructure control?</summary>
+EC2 (including Trainium/Inferentia instances). SageMaker is in the middle; Bedrock has the least.
+</details>
+ 
+<details>
+<summary>Which chip is for training vs inference?</summary>
+Trainium = training. Inferentia = inference.
+</details>
+ 
+<details>
+<summary>What do you need to run a customized Bedrock model?</summary>
+Provisioned Throughput.
+</details>
+ 
+<details>
+<summary>Which SageMaker tool creates labeled datasets?</summary>
+Ground Truth.
+</details>
