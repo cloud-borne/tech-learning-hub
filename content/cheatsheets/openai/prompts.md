@@ -74,13 +74,27 @@ An LLM does not pick "the next word" directly. At every step it:
 ```mermaid
 graph LR
     A["Prompt"] --> B["Model logits"]
-    B --> C["🌡️ Temperature"]
-    C --> D["✂️ Top-k / Top-p"]
-    D --> E["🎲 Sample token"]
-    E --> F{"Stop?"}
-    F -- No --> B
-    F -- Yes --> G["Output"]
+    B --> C["🌡️ Temperature (logits ÷ T)"]
+    C --> D["📊 Softmax"]
+    D --> E["✂️ Top-k / Top-p"]
+    E --> F["🎲 Sample token"]
+    F --> G{"Stop?"}
+    G -- No --> B
+    G -- Yes --> H["Output"]
 ```
+
+- **Logits:** the raw, unnormalized scores the model outputs for every token in its vocabulary. They are not probabilities.
+- **Softmax:** converts logits into probabilities that are all positive and sum to 1.
+- **Temperature:** divides the logits *before* softmax, which reshapes the resulting distribution.
+ 
+  ```text
+  p(token_i) = e^(logit_i / T) / Σ_j e^(logit_j / T)
+  ```
+ 
+- `T < 1` sharpens, `T > 1` flattens, `T = 1` is plain softmax
+- `T = 0` is special-cased as "pick the highest logit" (argmax), since the formula would divide by zero
+- Only the *differences* between logits matter, not their absolute values
+- Top-k and top-p run **after** this step, then the remaining probabilities are renormalized
  
 **Running example prompt:** `The capital of France is`
  
@@ -139,7 +153,7 @@ graph LR
 - `k = 50` → wide pool, still blocks absurd tokens
  
 {{% callout warning %}}
-⚠️ `k` is a **fixed** number. If the model is 99% sure, `k = 50` still lets in 49 junk options. If it is very unsure, `k = 3` may cut good options. Top-p fixes this.
+`k` is a **fixed** number. If the model is 99% sure, `k = 50` still lets in 49 junk options. If it is very unsure, `k = 3` may cut good options. Top-p fixes this.
 {{% /callout %}}
  
 ---
@@ -174,11 +188,11 @@ graph LR
 ## 🔗 How they combine
  
 ```text
-logits → Temperature → Top-k → Top-p → random sample
+logits → ÷ Temperature → Softmax → Top-k → Top-p → renormalize → random sample
 ```
  
 {{% callout note %}}
-💡**Tip:** Tune **one** of temperature or top-p, not both aggressively. They overlap in purpose and make behavior hard to reason about.
+**Tip:** Tune **one** of temperature or top-p, not both aggressively. They overlap in purpose and make behavior hard to reason about.
 {{% /callout %}}
  
 ---
@@ -198,7 +212,7 @@ A **hard cap** on generated tokens. It cuts generation off; it does **not** make
 - 🪟 Input + output must fit in the model's context window
  
 {{% callout note %}}
-📝**Note:** `max_tokens` is a **safety limit** (cost, latency), not a style control.
+**Note:** `max_tokens` is a **safety limit** (cost, latency), not a style control.
 {{% /callout %}}
  
 ---
@@ -216,9 +230,9 @@ A list of strings that **immediately halt generation** when produced. The stop s
  
 ---
  
-## 💬 Using them
+## ⚙️ Using them
  
-###### Via Chat
+###### Via Chat💬
  
 You **can't set these directly** with chat interfaces like OpenAI, Claude, Gemini. Defaults are chosen for you, which is why **Regenerate** gives different wording (real sampling randomness).
  
@@ -231,7 +245,7 @@ You can **influence** the same things through prompting:
 | 🛑 Stop sequences | "Only give the final answer, no explanation" |
 | ✂️ Top-p / Top-k | No equivalent (internal) |
  
-###### Via API (Amazon Bedrock)
+###### Via API🔌(Amazon Bedrock)
  
 ```python
 import boto3, json
@@ -255,7 +269,7 @@ print(json.loads(resp["body"].read())["content"][0]["text"])
 ```
  
 {{% callout warning %}}
-❗**Important:** Parameter support varies by model version (some newer models restrict setting certain sampling parameters together). Check the current Bedrock / Anthropic docs for your model.
+**Important:** Parameter support varies by model version (some newer models restrict setting certain sampling parameters together). Check the current Bedrock / Anthropic docs for your model.
 {{% /callout %}}
  
 ---
@@ -282,7 +296,7 @@ Prompt: *"Write a one-line slogan for a pizza shop."*
 | 💬 General assistant | ~0.7 | 0.9 – 1.0 | Balanced |
 | 🎨 Creative writing, brainstorming | 0.9 – 1.0 | 0.95 – 1.0 | More variety |
  
-### ✅ Remember
+## ✅ Remember
  
 - [x] Temperature = **how random**
 - [x] Top-k = **keep the top K tokens**
@@ -305,3 +319,6 @@ Run the same prompt **5 times at temperature 0**, then **5 times at temperature 
 3. Ask the AI not to **apologise** or explain, but only provide the response.
 4. Request a response formatted in **Markdown** to make it easier to copy and paste into website content management systems.
 5. Use **parentheses** or square brackets to separate instructions about tone and writing style from the task itself.
+
+
+
