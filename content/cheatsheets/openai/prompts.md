@@ -320,5 +320,7 @@ Run the same prompt **5 times at temperature 0**, then **5 times at temperature 
 4. Request a response formatted in **Markdown** to make it easier to copy and paste into website content management systems.
 5. Use **parentheses** or square brackets to separate instructions about tone and writing style from the task itself.
 
+Useful resource to generate Awsome prompts: https://prompts.chat/
+
 
 
