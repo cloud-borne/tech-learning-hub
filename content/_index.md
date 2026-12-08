@@ -153,8 +153,8 @@ sections:
         - description: 
           icon: "chatgpt"
           icon_pack: "custom"
-          name: "OpenAI"
-          url: /cheatsheets/openai
+          name: "Generative AI"
+          url: /cheatsheets/generativeai
     design:
     # Choose how many columns the section has. Valid values: 1 or 2.
       columns: "1"

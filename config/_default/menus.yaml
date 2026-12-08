@@ -48,8 +48,8 @@ main:
     url: '/cheatsheets/serverless/'
     parent: cheatsheets
     weight: 120
-  - name: OpenAI
-    url: '/cheatsheets/openai/'
+  - name: Generative AI
+    url: '/cheatsheets/generativeai/'
     parent: cheatsheets
     weight: 130
   - name: 📐Projects
