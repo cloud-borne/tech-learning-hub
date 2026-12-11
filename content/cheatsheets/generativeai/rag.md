@@ -274,10 +274,6 @@ Splits where the **meaning changes**, by comparing the similarity of neighboring
 | Tables, forms, code, special formats | None + custom Lambda |
 | Charts and tables inside PDFs | BDA or foundation-model parser first, then a chunking strategy |
  
-{{% callout warning %}}
-Chunk sizes you see in blog posts are **starting points**. Pick two or three candidates, run the same labeled questions through each, and compare retrieval metrics (see the evaluation section). Do not guess.
-{{% /callout %}}
- 
 ---
  
 ## 🗃️ Vector stores and metadata

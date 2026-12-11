@@ -62,6 +62,50 @@ Here are a few examples:
  
 {{% /callout %}}
  
+## 🧩 Types of Prompts
+
+Different prompt types provide the model with different levels of guidance. Choose the type based on how much context and structure the task needs.
+
+{{< tabs name="Types of prompts" >}}
+{{% tab name="Zero-shot" %}}
+Give the model a task directly, with **no examples**. This relies on the model's existing knowledge and works well for straightforward, familiar requests.
+
+**Example:**
+
+```text
+Determine the sentiment of the following sentence.
+Sentence: "The hiking trail had beautiful views and was easy to follow."
+```
+{{% /tab %}}
+{{% tab name="Few-shot" %}}
+Provide several input-output examples before asking the model to handle a new input. The examples establish the expected format and improve consistency.
+
+**Example:**
+
+```text
+Determine the sentiment of each sentence as positive or negative.
+
+"I had a great time at the park today." => positive
+"That restaurant had terrible service." => negative
+"The new headphones have excellent sound quality." => positive
+
+Sentence: "The train was late and overcrowded."
+```
+{{% /tab %}}
+{{% tab name="Chain-of-Thought" %}}
+Ask the model to reason through the problem step by step before giving the final answer. This is useful for multi-step math, logic, and planning tasks.
+
+**Example:**
+
+```text
+Describe how to solve a quadratic equation using the quadratic formula.
+Think step-by-step, starting with the standard form of a quadratic equation,
+identifying the coefficients, and then applying the quadratic formula.
+Include an example equation and solve it.
+```
+{{% /tab %}}
+{{< /tabs >}}
+
 ## 🧠 How Generation works
  
 An LLM does not pick "the next word" directly. At every step it:
