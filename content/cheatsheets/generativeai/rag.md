@@ -15,7 +15,7 @@ Give the model an open book, not a new brain
 <!--more-->
 ## 🔍 Overview
  
-**Retrieval-Augmented Generation (RAG)** means that, at question time, your application **searches your own data**, puts the best passages into the prompt, and lets the model write an answer **grounded in those passages**. The model's weights never change.
+**Retrieval-Augmented Generation (RAG)** means, at question time, your application **searches your own data**, puts the best passages into the prompt, and lets the model write an answer **grounded in those passages**. The model's weights never change.
  
 ![Closed-book LLM versus open-book RAG](/images/uploads/rag-open-book.svg)
  
@@ -54,23 +54,6 @@ The model writes the answer from that prompt, ideally with citations.
  
 </div>
  
-Example, using the HR handbook:
- 
-{{% callout question %}}
-How many weeks of parental leave do I get if I'm based in Germany?
-{{% /callout %}}
- 
-```text
-Answer using only the context. If it does not contain the answer, say you don't know.
- 
-<context>
-[1] Parental leave (Germany): employees are entitled to ...
-[2] Leave must be requested at least ...
-</context>
- 
-Question: How many weeks of parental leave do I get if I'm based in Germany?
-```
- 
 ###### Prompting, RAG or fine-tuning?
  
 | Need | Reach for | Why |
@@ -82,7 +65,7 @@ Question: How many weeks of parental leave do I get if I'm based in Germany?
 | Both facts and behavior | **RAG + fine-tuning** | They combine well |
  
 {{% callout warning %}}
-**RAG is not magic.** It retrieves a few passages, so it struggles with questions that need the *whole* corpus ("summarize every contract") or heavy reasoning across many documents. Bad retrieval gives bad answers however good the model is.
+**RAG is not magic** It retrieves a few passages, so it struggles with questions that need the *whole* corpus ("summarize every contract") or heavy reasoning across many documents. Bad retrieval gives bad answers however good the model is.
 {{% /callout %}}
  
 ---
@@ -140,9 +123,9 @@ The result runs from -1 to 1. Closer to 1 means "pointing the same way", so more
 ## 🏗️ The two pipelines
  
 
-Every RAG system has **one setup step** and **two pipelines**. The two pipelines meet in a vector store, and that store must exist *before* either pipeline runs.
+Every RAG system has **one setup step** and **two pipelines**. The two pipelines meet in a `Vector Store`, and that store must exist *before* either pipeline runs.
  
-###### Step 0: Setup (once, before any document is processed)
+###### Step 0: Setup Vector Store (once, before any document is processed)
  
 ```mermaid
 graph LR
@@ -234,7 +217,7 @@ Two levels: **parent** chunks (big) and **child** chunks (small). You set a maxi
  
 - The search runs on the small **child** chunks, which match precisely.
 - Before the prompt is built, each child is **replaced by its parent**, so the model gets broad context.
-- Several children with the same parent collapse into one parent, so you can get **fewer results than `numberOfResults`**. That number counts child chunks.
+- Several children with the same parent collapse into one parent, so you can get **fewer results than `numberOfResults` or `Top K`**. 
 - ⚠️ Not recommended with **S3 Vectors** because of metadata size limits (large token totals hit them).
 - **Fits:** manuals, policies, long support articles
 {{% /tab %}}
