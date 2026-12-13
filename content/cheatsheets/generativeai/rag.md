@@ -432,10 +432,636 @@ AWS now recommends the **Managed Knowledge Base** for an optimized combination o
 | **Unstructured** | Amazon S3, Confluence, SharePoint, Google Drive, OneDrive, Web Crawler, Custom (connector availability differs between the two flavors, so check the current docs) |
 | **Structured** | **Amazon Redshift** and **AWS Glue Data Catalog** (Lake Formation) |
  
-- **Structured data is not embedded.** The knowledge base converts the user's question into **SQL** (the `GenerateQuery` API does just that), queries the store directly, and generates an answer.
-- Supported content includes text, markdown, HTML, PDFs and multimodal documents with tables, charts and images.
+- **Unstructured data** includes text, markdown, HTML, PDFs and multimodal documents with tables, charts and images.
+- **Structured data are not embedded.** The knowledge base converts the user's question into **SQL** (the `GenerateQuery` API does just that), queries the store directly, and generates an answer.
+  
+---
  
-###### Sync: getting changes into the knowledge base
+## 🔎 Retrieval and querying
+ 
+The knowledge base holds **chunks of your documents, each with a vector and some metadata**. This section is about the other half: **asking questions**. We will follow one question all the way through, so every setting has a reason you can see.
+
+###### The goal, in plain words
+
+When a user asks a question, three things need to happen:
+
+1. **Find** the few chunks most likely to contain the answer. This is **retrieval**.
+2. **Hand them to the model** inside a prompt, together with the question.
+3. **Get an answer** that is based on those chunks, ideally with a **citation** pointing back to the source.
+
+Think of a librarian and a writer. The librarian goes to the shelves and brings back the right books. The writer reads those books and writes the answer. Bedrock gives you two ways to call this:
+
+- **`Retrieve`**: only the librarian. You get the pages back and do the writing yourself.
+- **`RetrieveAndGenerate`**: librarian and writer in one call. You get the finished answer with citations.
+
+![Which steps Retrieve and RetrieveAndGenerate cover](/images/uploads/rag-retrieve-vs-generate.svg)
+
+###### Words you will see in the API
+
+| Word | Meaning |
+|---|---|
+| **`Chunk`** | One passage of a document, the unit that gets embedded and retrieved |
+| **`retrievalQuery`** | The question, sent to `Retrieve` |
+| **`retrievalResults`** | The list of chunks that `Retrieve` returns |
+| **`Score`** | How close a chunk is to the question. Higher means closer in meaning. It is **not a percentage or a probability**, and it is only meaningful when comparing chunks for the *same* question |
+| **`location`** | Where the chunk came from (an S3 file, a web page URL) |
+| **`metadata`** | Facts attached to the chunk, such as `region` and `year`, used for filtering |
+| **`numberOfResults`** | How many chunks to bring back, `Top K` |
+| **`Citation`** | A link between a sentence of the answer and the chunk it came from |
+| **`sessionId`** | An ID that ties several questions into one conversation |
+| **`modelArn`** | Which model writes the answer in `RetrieveAndGenerate` |
+
+---
+
+###### A tiny knowledge base to follow along
+
+Imagine a company handbook with just six chunks. The facts are made up and the scores are illustrative, but the situation is realistic.
+
+| ID | Chunk text | `region` | `year` | File |
+|---|---|---|---|---|
+| **A** | Germany: employees get **16 weeks** of paid parental leave | EMEA | 2026 | `handbook-de.pdf` |
+| **B** | Germany: employees get **12 weeks** of paid parental leave (**replaced by the 2026 policy**) | EMEA | 2023 | `handbook-de-2023.pdf` |
+| **C** | United States: **12 weeks** of parental leave at 60% pay | US | 2026 | `handbook-us.pdf` |
+| **D** | EMEA overview: leave must be requested **8 weeks ahead** | EMEA | 2026 | `handbook-emea.pdf` |
+| **F** | Policy HR-4471: sabbatical rules | ALL | 2025 | `policies.pdf` |
+| **E** | Expense claims must be filed within 30 days | ALL | 2026 | `expenses.pdf` |
+
+The question we will use:
+
+{{% callout question %}}
+How many weeks of parental leave do I get in Germany?
+{{% /callout %}}
+
+The right answer is **16 weeks**, from chunk A. Notice the traps: chunk B is an **old version** of the same policy, and chunk C is about **another country**. A search that only looks at meaning will happily return both.
+
+---
+
+###### Walkthrough: what happens to one question
+
+![One question travelling through filter, rerank, prompt and answer](/images/uploads/rag-query-walkthrough.svg)
+
+**Step 1: Similarity search (find candidates).** The question is turned into a vector, using the **same embedding model** as the chunks. Bedrock compares it to every chunk and gives each a score. We keep the top **K**.
+
+- A (0.82), B (0.80), C (0.74) and D (0.71) are all close in *meaning* to "parental leave". F and E are far away.
+- **Why this alone is not enough:** meaning does not include "which year" or "which country" as hard rules. B and C look just as relevant as A.
+
+**Step 2: Metadata filter (apply the hard rules).** We add the rule `region = "EMEA"` and `year >= 2026`. The filter is applied **during** the search.
+
+- B is dropped (2023), C is dropped (US), F and E are dropped (region ALL). Only **A** and **D** remain.
+- **Why it matters:** this is the only step that can *guarantee* an old or wrong-country chunk never reaches the model.
+- **Side effect to know:** a filter can leave you with fewer than K results. Here only two chunks qualify, so we get two.
+
+**Step 3: Rerank (sharpen the order).** Vector search compared the question and each chunk **separately**, as two independent vectors. A **reranker model** reads the question and a chunk **together**, like a person checking "does this passage actually answer this?". Here A scores 0.97 and D 0.31: D is related (it mentions the request window) but does not answer "how many weeks".
+
+- **Why it matters:** with many similar chunks, the best one is often not first. Reranking fixes the order, so you can send fewer chunks.
+
+**Step 4: Build the prompt.** The surviving chunks are pasted into a prompt with an instruction such as "answer only from the context, say you don't know otherwise".
+
+- **Why the instruction matters:** without it the model may fill gaps from its own memory, and you cannot tell RAG from guessing.
+
+**Step 5: Generate the answer with a citation.** The model writes *"Employees in Germany get 16 weeks of paid parental leave [1]"*, and the `[1]` points back to `handbook-de.pdf`.
+
+{{% callout note %}}
+**Remember the pattern.** Every setting in this section exists to fix one visible problem: *too few candidates* (K), *wrong version or region* (filter), *exact codes missed* (hybrid), *right chunk but wrong order* (rerank), *vague or multi-part question* (query rewriting), *model ignores the context* (prompt and guardrails).
+{{% /callout %}}
+
+---
+
+###### API 1: `Retrieve`, field by field
+
+`Retrieve` runs steps 1 to 3 and gives you the chunks. Everything after that is yours.
+
+{{< tabs name="Retrieve code" >}}
+{{% tab name="TypeScript" %}}
+```ts
+import { BedrockAgentRuntimeClient, RetrieveCommand } from "@aws-sdk/client-bedrock-agent-runtime";
+
+const client = new BedrockAgentRuntimeClient({ region: "us-east-1" });
+
+const res = await client.send(
+  new RetrieveCommand({
+    knowledgeBaseId: "KB_ID",                       // which knowledge base to search
+    retrievalQuery: { text: "How many weeks of parental leave do I get in Germany?" },
+    retrievalConfiguration: {
+      vectorSearchConfiguration: {
+        numberOfResults: 20,                        // K: how many candidates to fetch
+        overrideSearchType: "HYBRID",               // "SEMANTIC" or "HYBRID" (see the hybrid section)
+        filter: {                                   // the hard rules from step 2
+          andAll: [
+            { equals: { key: "region", value: "EMEA" } },
+            { greaterThanOrEquals: { key: "year", value: 2026 } },
+          ],
+        },
+        rerankingConfiguration: {                   // step 3: optional, keep only the best few
+          type: "BEDROCK_RERANKING_MODEL",
+          bedrockRerankingConfiguration: {
+            modelConfiguration: { modelArn: "RERANK_MODEL_ARN" },
+            numberOfRerankedResults: 3,
+          },
+        },
+      },
+    },
+  })
+);
+
+for (const r of res.retrievalResults ?? []) {
+  console.log(r.score?.toFixed(2), r.location?.s3Location?.uri ?? r.location?.webLocation?.url);
+  console.log(r.content?.text?.slice(0, 80), r.metadata);
+}
+```
+{{% /tab %}}
+{{% tab name="Python" %}}
+```python
+import boto3
+rt = boto3.client("bedrock-agent-runtime")
+
+resp = rt.retrieve(
+    knowledgeBaseId="KB_ID",                              # which knowledge base to search
+    retrievalQuery={"text": "How many weeks of parental leave do I get in Germany?"},
+    retrievalConfiguration={"vectorSearchConfiguration": {
+        "numberOfResults": 20,                            # K: how many candidates to fetch
+        "overrideSearchType": "HYBRID",                   # or "SEMANTIC"
+        "filter": {"andAll": [                            # the hard rules from step 2
+            {"equals":              {"key": "region", "value": "EMEA"}},
+            {"greaterThanOrEquals": {"key": "year",   "value": 2026}},
+        ]},
+        "rerankingConfiguration": {                       # step 3: optional
+            "type": "BEDROCK_RERANKING_MODEL",
+            "bedrockRerankingConfiguration": {
+                "modelConfiguration": {"modelArn": "RERANK_MODEL_ARN"},
+                "numberOfRerankedResults": 3,
+            },
+        },
+    }},
+)
+for r in resp["retrievalResults"]:
+    print(r["score"], r["location"], r["content"]["text"][:80])
+```
+{{% /tab %}}
+{{< /tabs >}}
+
+**Only two fields are required:** `knowledgeBaseId` and `retrievalQuery`. Everything under `retrievalConfiguration` is optional tuning. A first call can be as small as those two.
+
+**What comes back** (illustrative, after the filter and the reranker from our example):
+
+```json
+{
+  "retrievalResults": [
+    {
+      "content": { "type": "TEXT", "text": "Germany: employees get 16 weeks of paid parental leave ..." },
+      "location": { "type": "S3", "s3Location": { "uri": "s3://acme-handbook/handbook-de.pdf" } },
+      "metadata": { "region": "EMEA", "year": 2026 },
+      "score": 0.97
+    },
+    {
+      "content": { "type": "TEXT", "text": "EMEA overview: leave must be requested 8 weeks ahead ..." },
+      "location": { "type": "S3", "s3Location": { "uri": "s3://acme-handbook/handbook-emea.pdf" } },
+      "metadata": { "region": "EMEA", "year": 2026 },
+      "score": 0.31
+    }
+  ]
+}
+```
+
+| Field | What to do with it |
+|---|---|
+| `content.text` | The chunk itself. This is what goes into your prompt |
+| `location` | The source. Show it to the user as a citation (for a website knowledge base it holds the page URL) |
+| `metadata` | Your own attributes (plus some system fields that start with `x-amz-bedrock`). Useful for display and for debugging filters |
+| `score` | Use it to **order** results and to spot a weak match. Do not read it as a percentage |
+
+{{% callout note %}}
+**An empty `retrievalResults` is information.** It means nothing passed the filter or matched. Your code should answer "I don't know" instead of calling the model with no context, otherwise the model may answer from memory.
+{{% /callout %}}
+
+**Doing steps 4 and 5 yourself.** After `Retrieve` you build the prompt and call a model. This is the "full control" path:
+
+{{< tabs name="Retrieve then generate" >}}
+{{% tab name="TypeScript" %}}
+```ts
+import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
+
+const runtime = new BedrockRuntimeClient({ region: "us-east-1" });
+const question = "How many weeks of parental leave do I get in Germany?";
+
+const found = await client.send(new RetrieveCommand({
+  knowledgeBaseId: "KB_ID",
+  retrievalQuery: { text: question },
+}));
+const chunks = found.retrievalResults ?? [];
+
+if (chunks.length === 0) {
+  console.log("I don't know based on the handbook.");         // do not call the model with no context
+} else {
+  const context = chunks
+    .map((c, i) => `[${i + 1}] (${c.location?.s3Location?.uri ?? "unknown source"})\n${c.content?.text ?? ""}`)
+    .join("\n\n");
+
+  const reply = await runtime.send(new ConverseCommand({
+    modelId: "MODEL_ID",
+    system: [{ text: "Answer ONLY from the context. If it is missing, say you don't know. Cite sources like [1]." }],
+    messages: [{ role: "user", content: [{ text: `<context>\n${context}\n</context>\n\nQuestion: ${question}` }] }],
+    inferenceConfig: { temperature: 0.2, maxTokens: 500 },
+  }));
+
+  const block = reply.output?.message?.content?.[0];
+  console.log(block && "text" in block ? block.text : "");
+}
+```
+{{% /tab %}}
+{{< /tabs >}}
+
+You decide the prompt, the model, how citations look, and what happens when nothing is found. That is the price and the benefit of `Retrieve`.
+
+---
+
+###### API 2: `RetrieveAndGenerate`, field by field
+
+`RetrieveAndGenerate` runs all five steps for you. You say *which knowledge base*, *which model*, and optionally how to tune each step.
+
+{{< tabs name="RetrieveAndGenerate code" >}}
+{{% tab name="TypeScript" %}}
+```ts
+import { RetrieveAndGenerateCommand } from "@aws-sdk/client-bedrock-agent-runtime";
+
+const answer = await client.send(
+  new RetrieveAndGenerateCommand({
+    input: { text: "How many weeks of parental leave do I get in Germany?" },   // the question
+    retrieveAndGenerateConfiguration: {
+      type: "KNOWLEDGE_BASE",
+      knowledgeBaseConfiguration: {
+        knowledgeBaseId: "KB_ID",
+        modelArn: "MODEL_OR_INFERENCE_PROFILE_ARN",     // the model that WRITES the answer
+        retrievalConfiguration: {                       // same options as Retrieve
+          vectorSearchConfiguration: { numberOfResults: 5 },
+        },
+        orchestrationConfiguration: {                   // optional: pre-process the question
+          queryTransformationConfiguration: { type: "QUERY_DECOMPOSITION" },
+        },
+        generationConfiguration: {                      // optional: control the writing step
+          promptTemplate: { textPromptTemplate: "...see the prompt template section..." },
+          guardrailConfiguration: { guardrailId: "GR_ID", guardrailVersion: "1" },
+          inferenceConfig: { textInferenceConfig: { temperature: 0.2, maxTokens: 600 } },
+        },
+      },
+    },
+  })
+);
+
+console.log(answer.output?.text);        // the written answer
+console.log(answer.sessionId);           // keep it to continue the conversation
+for (const c of answer.citations ?? []) {
+  console.log("sentence:", c.generatedResponsePart?.textResponsePart?.text);
+  for (const ref of c.retrievedReferences ?? []) {
+    console.log("  from:", ref.location?.s3Location?.uri ?? ref.location?.webLocation?.url);
+  }
+}
+```
+{{% /tab %}}
+{{% tab name="Python" %}}
+```python
+resp = rt.retrieve_and_generate(
+    input={"text": "How many weeks of parental leave do I get in Germany?"},
+    retrieveAndGenerateConfiguration={
+        "type": "KNOWLEDGE_BASE",
+        "knowledgeBaseConfiguration": {
+            "knowledgeBaseId": "KB_ID",
+            "modelArn": "MODEL_OR_INFERENCE_PROFILE_ARN",          # the model that WRITES the answer
+            "retrievalConfiguration": {"vectorSearchConfiguration": {"numberOfResults": 5}},
+            "orchestrationConfiguration": {
+                "queryTransformationConfiguration": {"type": "QUERY_DECOMPOSITION"}},
+            "generationConfiguration": {
+                "guardrailConfiguration": {"guardrailId": "GR_ID", "guardrailVersion": "1"},
+                "inferenceConfig": {"textInferenceConfig": {"temperature": 0.2, "maxTokens": 600}},
+            },
+        },
+    },
+)
+print(resp["output"]["text"])      # the written answer
+print(resp["citations"])           # which chunks back which sentences
+print(resp["sessionId"])           # keep it to continue the conversation
+```
+{{% /tab %}}
+{{< /tabs >}}
+
+**Only the question and the knowledge base settings are required** (`input`, `type`, `knowledgeBaseId`, `modelArn`). The rest is optional.
+
+**What comes back** (illustrative):
+
+```json
+{
+  "sessionId": "a1b2c3d4-0000-0000-0000-000000000000",
+  "output": { "text": "Employees in Germany get 16 weeks of paid parental leave." },
+  "citations": [
+    {
+      "generatedResponsePart": {
+        "textResponsePart": {
+          "text": "Employees in Germany get 16 weeks of paid parental leave.",
+          "span": { "start": 0, "end": 57 }
+        }
+      },
+      "retrievedReferences": [
+        {
+          "content": { "text": "Germany: employees get 16 weeks of paid parental leave ..." },
+          "location": { "type": "S3", "s3Location": { "uri": "s3://acme-handbook/handbook-de.pdf" } },
+          "metadata": { "region": "EMEA", "year": 2026 }
+        }
+      ]
+    }
+  ]
+}
+```
+
+**How to read the citations.** The answer is split into **parts**. Each entry in `citations` says: *"this part of the answer (`textResponsePart.text`, found at positions `span` in `output.text`) is supported by these chunks (`retrievedReferences`)"*. In a chat interface that is how a `[1]` marker becomes a clickable source.
+
+**Multi-turn conversations with `sessionId`.** Follow-up questions are often meaningless on their own:
+
+| Turn | User asks | What a search sees on its own |
+|---|---|---|
+| 1 | "How many weeks of parental leave do I get in Germany?" | A clear question |
+| 2 | "And in the United States?" | Nothing useful. "And in the United States?" has no topic |
+
+Pass the `sessionId` from turn 1 into turn 2 and Bedrock keeps the conversation context, so the second question is understood as *parental leave in the United States*:
+
+```ts
+const turn2 = await client.send(new RetrieveAndGenerateCommand({
+  input: { text: "And in the United States?" },
+  sessionId: answer.sessionId,                            // the ID returned by turn 1
+  retrieveAndGenerateConfiguration: {
+    type: "KNOWLEDGE_BASE",
+    knowledgeBaseConfiguration: { knowledgeBaseId: "KB_ID", modelArn: "MODEL_OR_INFERENCE_PROFILE_ARN" },
+  },
+}));
+```
+
+Sessions expire after a period of inactivity, so check the current limits. If you use `Retrieve` instead, **you** must remember the history and rewrite the follow-up into a standalone question yourself.
+
+###### Which one should I use?
+
+| Situation | Use |
+|---|---|
+| A quick prototype, or a chat feature where the default prompt is fine | `RetrieveAndGenerate` |
+| You need your own prompt format, tone or citation style | `Retrieve`, then your own model call |
+| You want to inspect or debug what was retrieved | `Retrieve` (you see every chunk and score) |
+| Several knowledge bases or other sources feed one answer | `Retrieve` on each, then merge |
+| The model should decide *when* to search | `Retrieve` exposed as a tool (see below) |
+| You want the answer streamed token by token | `RetrieveAndGenerateStream` |
+
+###### Other APIs in the family
+
+| API | What it does |
+|---|---|
+| **`RetrieveAndGenerateStream`** | Same as `RetrieveAndGenerate`, but streams the answer as it is written |
+| **`GenerateQuery`** | Turns a natural-language question into SQL for a **structured** knowledge base |
+| **`AgenticRetrieveStream`** | (Managed KB) A model splits a hard question into sub-queries, retrieves repeatedly, checks whether results are enough, and returns de-duplicated chunks with trace events |
+| **`Rerank`** | Reorders **any** list of documents against a query with a reranker model, even results that did not come from Bedrock |
+
+---
+
+###### Turning the knobs: one problem at a time
+
+Each knob fixes one kind of failure. Read them as "if you see X, try Y".
+
+```mermaid
+graph LR
+    Q["Question"] --> T["Query transform<br/>rewrite, decompose"]
+    T --> F["Metadata filter<br/>hard rules"]
+    F --> S["Search<br/>semantic or hybrid<br/>top K"]
+    S --> R["Rerank<br/>best N"]
+    R --> P["Prompt template<br/>answer only from context"]
+    P --> G["LLM + Guardrails"]
+    G --> A["Answer + citations"]
+```
+
+**Knob 1: how many results (K, `numberOfResults`).**
+
+- **Symptom:** the answer exists in the knowledge base but never shows up in the top results.
+- **Why:** with K = 3, the right chunk may be in position 4.
+- **Fix:** raise K. But more chunks mean more prompt tokens, higher cost, more noise and a higher chance the model gets distracted.
+- **Better pattern:** fetch **wide** (K = 20 to 50), then **rerank** and send only the best 3 to 5.
+- By default Bedrock returns up to **5** results.
+
+**Knob 2: metadata filters.**
+
+- **Symptom:** correct-looking answers that use an old policy, another region, or a document the user should not see (our chunks B and C).
+- **Why:** meaning-based search cannot enforce year, region, department or access rules.
+- **Fix:** add the attributes as metadata (Section: Vector stores and metadata) and filter on them.
+
+| Operator | API name | Works on |
+|---|---|---|
+| Equals, not equals | `equals`, `notEquals` | string, number, boolean |
+| Greater or less than (or equal) | `greaterThan`, `greaterThanOrEquals`, `lessThan`, `lessThanOrEquals` | number |
+| In, not in | `in`, `notIn` | list of strings |
+| Starts with, contains | `startsWith`, `stringContains`, `listContains` | string, list |
+
+- Combine rules with **`andAll`** (all must be true) and **`orAll`** (any can be true). Up to 5 expressions per group, one level of nesting.
+- `startsWith` works only on OpenSearch Serverless. `startsWith` and `stringContains` are not supported on S3 Vectors or on managed knowledge bases. `in` and `notIn` work best on OpenSearch Serverless and Neptune Analytics.
+- A rule on an attribute the chunk **does not have** usually matches nothing. If filtered results come back empty, check the metadata first.
+- **Prefer recent content:** filter on `epoch_modification_time` greater than a timestamp.
+- **Implicit filtering:** describe your attributes (`key`, `type`, `description`) in `implicitFilterConfiguration`, and a Claude model **builds the filter from the user's words**. "Show me 2026 EMEA policies" becomes `year = 2026` and `region = "EMEA"` automatically.
+
+**Knob 3: semantic or hybrid search.**
+
+- **Symptom:** the question contains an exact code, ID or name (`HR-4471`, `StartIngestionJob`) and the right chunk is missing or ranked low.
+- **Why:** vectors capture *meaning*. An ID has almost no meaning, so a chunk about "sabbatical leave" can outrank the chunk that literally contains `HR-4471`.
+- **Fix:** hybrid search adds **keyword matching (BM25)** and combines both scores.
+
+| Question | Semantic search ranks the HR-4471 chunk | Keyword search ranks it | Hybrid |
+|---|---|---|---|
+| "What does policy HR-4471 say?" | 4th (illustrative) | 1st (exact term) | **1st** |
+| "How long is time off for a new baby?" (no shared words with the chunk) | **1st** (matches meaning) | not found | **1st** |
+
+![Hybrid search and reranking](/images/uploads/rag-hybrid-rerank.svg)
+
+Set it with `overrideSearchType` (`HYBRID` or `SEMANTIC`). If omitted, Bedrock picks a strategy for your store. Hybrid only works on stores that support it (OpenSearch Serverless, Aurora and MongoDB Atlas with a filterable text field). On others, the search stays semantic.
+
+**Knob 4: reranking.**
+
+- **Symptom:** the right chunk is retrieved, but it is 4th, and the model leans on the first one.
+- **Why:** vector search compares two separate vectors. It is fast but blunt. A **reranker** reads the question and the chunk **together**, so it judges "does this answer it?" much better.
+- **Fix:** fetch K = 20 to 50, rerank, keep 3 to 5.
+- **Benefits:** better answers, **fewer prompt tokens**, lower latency in the generation step.
+- **Limits:** it works on **text only**, adds a model call (cost and a little latency), and its ranking **overrides** the default one. You can use it inside `Retrieve` and `RetrieveAndGenerate`, or call `Rerank` on results from anywhere.
+
+**Knob 5: query handling (rewrite, expand, decompose).**
+
+- **Symptom:** vague, chatty or multi-part questions retrieve poorly.
+- **Why:** the search sees only the literal words of the question.
+
+| Technique | Before | After | AWS way |
+|---|---|---|---|
+| **Rewriting** | "And in the US?" (after a Germany question) | "How many weeks of parental leave in the United States?" | Orchestration prompt in the KB, `sessionId`, or your own model call |
+| **Expansion** | "time off for a baby" | "time off for a baby, parental leave, maternity, paternity" | A model call before the search |
+| **Decomposition** | "Compare parental leave in Germany and the US" | Two searches: "parental leave Germany", "parental leave United States", then one combined answer | `QUERY_DECOMPOSITION` in `RetrieveAndGenerate`, or Lambda or Step Functions |
+| **Agentic retrieval** | A hard research question | A model plans, searches, checks whether the results are enough, searches again | `AgenticRetrieveStream` on a managed KB |
+
+**Knob 6: the prompt template, inference settings and guardrails.**
+
+- **Symptom:** the model ignores the chunks, adds facts that are not in them, or never says "I don't know".
+- **Why:** the model is a writer, not a fact-checker. It follows whatever instructions it is given.
+- **Fix:** give it clear instructions, a low temperature, and a safety net.
+
+A custom template for `RetrieveAndGenerate` (`textPromptTemplate`):
+
+```text
+You are an HR assistant. Answer ONLY from the search results below.
+If they do not contain the answer, say "I don't know based on the handbook."
+
+Search results:
+$search_results$
+
+Question: $query$
+
+$output_format_instructions$
+```
+
+| Placeholder | Replaced by | Notes |
+|---|---|---|
+| `$search_results$` | The retrieved chunks | **Required** |
+| `$output_format_instructions$` | Bedrock's formatting and citation instructions | Remove it and **citations disappear** |
+| `$query$` | The user question | Needed for some older models |
+| `$current_time$` | The current time | Optional |
+
+- **`inferenceConfig`** holds `temperature`, `topP`, `maxTokens` and `stopSequences`. Use a **low temperature (about 0.2)** for factual answers, as in the earlier Prompt Engineering page.
+- **Guardrails** (`guardrailConfiguration`) can filter harmful content and hide personal data. A **contextual grounding check** flags answers that are not supported by the retrieved text.
+
+---
+
+###### A sensible first configuration
+
+Start simple and add **one** knob at a time, measuring after each change (see the evaluation section).
+
+| Setting | Start with | Change it when |
+|---|---|---|
+| `numberOfResults` | 5 | The right chunk is missing (raise it, and add a reranker) |
+| Search type | Default | Exact codes or names matter (use `HYBRID`) |
+| Metadata filter | None | Version, region, department or access rules matter |
+| Reranker | Off | The right chunk is found but ranked low |
+| Query transformation | Off | Questions are multi-part (`QUERY_DECOMPOSITION`) |
+| Temperature | 0.2 | Almost never |
+| Prompt | "Answer only from the results, say I don't know" | You need a specific format or tone |
+| Guardrail | Off while learning | Before production (add grounding checks) |
+
+---
+
+###### Connecting retrieval to agents and tools
+
+So far the **application** decided to search. Sometimes the **model** should decide: a question like "hello" needs no search, but "what is our leave policy?" does. For that, you describe retrieval to the model as a **tool** (a function it may ask you to run). The model replies "please run `search_handbook` with this query", your code runs `Retrieve`, and you return the chunks so the model can answer.
+
+```mermaid
+graph TD
+    U["User question"] --> M1["Model sees the question<br/>and a list of tools"]
+    M1 --> D{"Needs a search?"}
+    D -- No --> A["Answer directly"]
+    D -- Yes --> TC["Model asks for<br/>search_handbook(query)"]
+    TC --> R["Your code calls Retrieve"]
+    R --> M2["Model gets the chunks<br/>and writes the answer"]
+    M2 --> A2["Answer + citations"]
+```
+
+{{< tabs name="Retrieval as a tool" >}}
+{{% tab name="TypeScript" %}}
+```ts
+import type { Message, ToolConfiguration } from "@aws-sdk/client-bedrock-runtime";
+
+const tools: ToolConfiguration = {
+  tools: [{
+    toolSpec: {
+      name: "search_handbook",
+      description: "Search the HR handbook. Use for any policy question.",
+      inputSchema: { json: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } },
+    },
+  }],
+};
+
+const messages: Message[] = [{ role: "user", content: [{ text: "How many weeks of parental leave do I get in Germany?" }] }];
+const first = await runtime.send(new ConverseCommand({ modelId: "MODEL_ID", messages, toolConfig: tools }));
+
+if (first.stopReason === "tool_use" && first.output?.message) {
+  const call = first.output.message.content?.find((b) => "toolUse" in b);
+  if (call && "toolUse" in call && call.toolUse) {
+    const query = (call.toolUse.input as { query: string }).query;           // the model chose this query
+    const hits = (await client.send(new RetrieveCommand({
+      knowledgeBaseId: "KB_ID", retrievalQuery: { text: query },
+    }))).retrievalResults ?? [];
+
+    messages.push(first.output.message, {                                     // the model's request, then our answer to it
+      role: "user",
+      content: [{ toolResult: { toolUseId: call.toolUse.toolUseId, content: [{ text: hits.map((h) => h.content?.text ?? "").join("\n\n") }] } }],
+    });
+    const final = await runtime.send(new ConverseCommand({ modelId: "MODEL_ID", messages, toolConfig: tools }));
+    console.log(final.output?.message?.content?.[0]);
+  }
+}
+```
+{{% /tab %}}
+{{% tab name="Python" %}}
+```python
+br = boto3.client("bedrock-runtime")
+tools = {"tools": [{"toolSpec": {
+    "name": "search_handbook",
+    "description": "Search the HR handbook. Use for any policy question.",
+    "inputSchema": {"json": {"type": "object",
+        "properties": {"query": {"type": "string"}}, "required": ["query"]}}}}]}
+
+resp = br.converse(modelId=MODEL_ID, messages=msgs, toolConfig=tools)
+if resp["stopReason"] == "tool_use":
+    call = next(b["toolUse"] for b in resp["output"]["message"]["content"] if "toolUse" in b)
+    hits = rt.retrieve(knowledgeBaseId="KB_ID",
+                       retrievalQuery={"text": call["input"]["query"]})["retrievalResults"]
+    msgs += [resp["output"]["message"],
+             {"role": "user", "content": [{"toolResult": {
+                 "toolUseId": call["toolUseId"],
+                 "content": [{"text": "\n\n".join(h["content"]["text"] for h in hits)}]}}]}]
+    resp = br.converse(modelId=MODEL_ID, messages=msgs, toolConfig=tools)
+```
+{{% /tab %}}
+{{< /tabs >}}
+
+- **Bedrock Agents** can attach a knowledge base as a tool and decide when to use it, without you writing this loop.
+- **Model Context Protocol (MCP)** servers can wrap vector search so any MCP client uses one standard interface. Managed knowledge bases also integrate with **Amazon Bedrock AgentCore** (Gateway target) and agent frameworks such as Strands Agents, LangChain, LlamaIndex and CrewAI.
+
+---
+
+###### Common beginner questions
+
+{{< accordion "What exactly is a score? Is 0.8 good?" >}}
+A score is a **similarity measure** between the question and a chunk. Its scale depends on the vector store and the distance measure, so **0.8 means different things in different setups**. Use it to compare chunks for the **same question**, and to notice weak matches (all scores low often means the knowledge base does not cover the topic). Never treat it as "80% likely to be right". Reranker scores are on their own scale and are not comparable with vector scores.
+{{< /accordion >}}
+
+{{< accordion "Why did I get fewer results than numberOfResults?" >}}
+Common reasons: a **metadata filter** left fewer matching chunks than K; **hierarchical chunking** merged several children into one parent (K counts child chunks); or a page or table was merged into a larger chunk. None of these are errors.
+{{< /accordion >}}
+
+{{< accordion "Do both APIs call a language model?" >}}
+Both use the **embedding model** to turn the question into a vector. `Retrieve` calls **no model that writes text**. If you turn on a reranker, it also calls the reranker model. `RetrieveAndGenerate` additionally calls the **generation model** you set in `modelArn`, and that model's input and output tokens are the main cost.
+{{< /accordion >}}
+
+{{< accordion "Is the knowledge base the same thing as the vector store?" >}}
+No. The **vector store** is where chunks and vectors are saved. The **knowledge base** is the Bedrock resource that ties together your data sources, the chunking and embedding settings, and a vector store, and exposes the query APIs. You call the knowledge base, and it talks to the vector store for you.
+{{< /accordion >}}
+
+{{< accordion "Why does the model answer even when nothing relevant was found?" >}}
+Models are good at writing plausible text. If the prompt does not forbid it, the model fills the gap from its own memory. Three defenses: a prompt that says "answer only from the results, otherwise say you don't know"; checking in **your code** whether results are empty or all scores are low; and a **guardrail** with a contextual grounding check.
+{{< /accordion >}}
+
+{{< accordion "Is a bigger K always better?" >}}
+No. Past a point, extra chunks add noise, cost and latency, and can bury the useful passage. The better recipe is a large K for **candidates**, a **reranker**, then a small number of chunks for the **prompt**.
+{{< /accordion >}}
+
+{{< accordion "How do I see what the model was actually given?" >}}
+With `Retrieve` you see everything: the chunks and the prompt are yours. With `RetrieveAndGenerate`, call `Retrieve` with the same settings to see the chunks, check `citations` in the response, and turn on **model invocation logging** to inspect the full prompt. This is the first thing to do whenever an answer looks wrong.
+{{< /accordion >}}
+ 
+---
+ 
+## 🔄 Keeping data fresh
+ 
+An out-of-date index is a silent bug. The model answers confidently from old text.
+
+###### Sync: Getting Unstructured data changes into the KB
+
+For an S3 data source, the bucket is the `master` copy and the knowledge base's *index* is the `derived` copy of it.
  
 ```mermaid
 graph LR
@@ -448,8 +1074,8 @@ graph LR
  
 | Method | API | Notes |
 |---|---|---|
-| **Sync a data source** | `StartIngestionJob` | Scans the source, indexes **new, changed and deleted** documents. Required after first connecting an S3 source |
-| **Direct ingestion** | `IngestKnowledgeBaseDocuments` | Add, update or delete files in one call. For **S3 and custom** sources only |
+| **Sync a data source** | `StartIngestionJob` | Scans the source, indexes **new, changed and deleted** documents. It means "make the index match the bucket". |
+| **Direct ingestion** | `IngestKnowledgeBaseDocuments` | Add, update or delete files in one call. It means "write this document straight into the index", skipping the bucket. |
  
 {{% callout warning %}}
 With an S3 source, a direct ingestion is **not** written back to the bucket. Make the same change in S3 too, or the next sync overwrites it. Never run `IngestKnowledgeBaseDocuments` and `StartIngestionJob` at the same time.
@@ -465,189 +1091,24 @@ status = agent.get_ingestion_job(
     ingestionJobId=job["ingestionJobId"])["ingestionJob"]["status"]
 ```
  
-###### Where multimodal fits
- 
-Images, tables and charts can be parsed into text (BDA or a foundation model) **or** embedded directly with a multimodal embedding model such as Nova Multimodal Embeddings or Titan Multimodal Embeddings G1. With Nova multimodal embeddings, audio and video chunking happens inside the embedding model (1 to 30 seconds, default 5), and your text chunking settings apply only to text files.
- 
----
- 
-## 🔎 Retrieval and querying
- 
-###### The query APIs
- 
-| API | What it does |
-|---|---|
-| **`Retrieve`** | Returns the most relevant **chunks** (or images) as an array. You build the prompt and call the model yourself |
-| **`RetrieveAndGenerate`** | `Retrieve` + model call in one step, with a generated answer and **citations** |
-| **`RetrieveAndGenerateStream`** | Same, but streams the answer |
-| **`GenerateQuery`** | Turns natural language into SQL for a structured knowledge base |
-| **`AgenticRetrieveStream`** | (Managed KB) A model splits a hard question into sub-queries, retrieves repeatedly, checks whether results are enough, returns de-duplicated chunks with trace events |
-| **`Rerank`** | Reorders any list of documents against a query with a reranker model |
- 
-> **Retrieve** when you want control (custom prompt, tool use, multiple sources). **RetrieveAndGenerate** when you want the fastest path. By default Bedrock returns up to **5** results.
- 
-{{< tabs name="Query code" >}}
-{{% tab name="Retrieve" %}}
-```python
-import boto3
-rt = boto3.client("bedrock-agent-runtime")
- 
-resp = rt.retrieve(
-    knowledgeBaseId="KB_ID",
-    retrievalQuery={"text": "How many weeks of parental leave in Germany?"},
-    retrievalConfiguration={"vectorSearchConfiguration": {
-        "numberOfResults": 20,                  # retrieve wide ...
-        "overrideSearchType": "HYBRID",         # or "SEMANTIC"
-        "filter": {"andAll": [
-            {"equals":      {"key": "region", "value": "EMEA"}},
-            {"greaterThan": {"key": "year",   "value": 2024}},
-        ]},
-        "rerankingConfiguration": {             # ... then keep the best 5
-            "type": "BEDROCK_RERANKING_MODEL",
-            "bedrockRerankingConfiguration": {
-                "modelConfiguration": {"modelArn": "RERANK_MODEL_ARN"},
-                "numberOfRerankedResults": 5,
-            },
-        },
-    }},
-)
-for r in resp["retrievalResults"]:
-    print(r["score"], r["location"], r["content"]["text"][:80])
+###### Sync: Getting Structured data changes into the KB
+
+Structured data **doesn't** sync to the KB, in the usual sense. The rows are never copied or embedded. They stay in `Amazon Redshift` or in tables registered in the AWS `Glue Data Catalog`, and the knowledge base queries them *live*. What the knowledge base does ingest is the table's schema:
+
+* **Setup**: you point the KB at your `Redshift` database or `Glue` tables. You can add optional table and column descriptions, and optional curated queries (example questions paired with the SQL that answers them).
+* **Sync**: the sync job reads the schema metadata (table names, column names, types, your descriptions) and gives it to the knowledge base's text-to-SQL module. Your actual data isn't touched.
+* **Query time**: with a table like orders(order_id, region, amount, status, created_at), a question such as "What was total revenue from EMEA last month?" goes through this flow:
+
+```text
+question → model writes SQL using the schema, descriptions and examples
+         → SQL runs on Redshift (live data)
+         → result rows come back
+         → a model turns the rows into a sentence
 ```
-{{% /tab %}}
-{{% tab name="RetrieveAndGenerate" %}}
-```python
-resp = rt.retrieve_and_generate(
-    input={"text": "How many weeks of parental leave in Germany?"},
-    retrieveAndGenerateConfiguration={
-        "type": "KNOWLEDGE_BASE",
-        "knowledgeBaseConfiguration": {
-            "knowledgeBaseId": "KB_ID",
-            "modelArn": "MODEL_OR_INFERENCE_PROFILE_ARN",
-            "retrievalConfiguration": {"vectorSearchConfiguration": {"numberOfResults": 5}},
-            "orchestrationConfiguration": {
-                "queryTransformationConfiguration": {"type": "QUERY_DECOMPOSITION"}},
-            "generationConfiguration": {
-                "guardrailConfiguration": {"guardrailId": "GR_ID", "guardrailVersion": "1"},
-                "inferenceConfig": {"textInferenceConfig": {"temperature": 0.2, "maxTokens": 600}},
-            },
-        },
-    },
-)
-print(resp["output"]["text"])
-print(resp["citations"])     # source chunks behind each part of the answer
-print(resp["sessionId"])     # pass it back to continue a multi-turn chat
-```
-{{% /tab %}}
-{{% tab name="As a tool (function calling)" %}}
-Expose retrieval as a **tool** so the model decides *when* to search and with *what* query. This is the pattern behind agents, function-calling interfaces and MCP clients.
- 
-```python
-br = boto3.client("bedrock-runtime")
-tools = {"tools": [{"toolSpec": {
-    "name": "search_handbook",
-    "description": "Search the HR handbook. Use for any policy question.",
-    "inputSchema": {"json": {"type": "object",
-        "properties": {"query": {"type": "string"}}, "required": ["query"]}}}}]}
- 
-resp = br.converse(modelId=MODEL_ID, messages=msgs, toolConfig=tools)
-if resp["stopReason"] == "tool_use":
-    call = next(b["toolUse"] for b in resp["output"]["message"]["content"] if "toolUse" in b)
-    hits = rt.retrieve(knowledgeBaseId="KB_ID",
-                       retrievalQuery={"text": call["input"]["query"]})["retrievalResults"]
-    msgs += [resp["output"]["message"],
-             {"role": "user", "content": [{"toolResult": {
-                 "toolUseId": call["toolUseId"],
-                 "content": [{"text": "\n\n".join(h["content"]["text"] for h in hits)}]}}]}]
-    resp = br.converse(modelId=MODEL_ID, messages=msgs, toolConfig=tools)
-```
-{{% /tab %}}
-{{< /tabs >}}
- 
-###### The retrieval pipeline and where each knob sits
- 
-```mermaid
-graph LR
-    Q["Question"] --> T["Query transform<br/>rewrite, expand, decompose"]
-    T --> F["Metadata filter"]
-    F --> S["Search<br/>semantic or hybrid"]
-    S --> R["Rerank"]
-    R --> P["Prompt template"]
-    P --> G["LLM + Guardrails"]
-    G --> A["Answer + citations"]
-```
- 
-###### Search type: semantic or hybrid
- 
-![Hybrid search and reranking](/images/uploads/rag-hybrid-rerank.svg)
- 
-| Type | How | Strong at | Weak at |
-|---|---|---|---|
-| **Semantic** | Vector similarity only | Paraphrases, meaning | Exact codes, IDs, names |
-| **Keyword (BM25)** | Matches the raw text | Exact terms ("policy HR-4471") | Different wording |
-| **Hybrid** | Combines both scores | Usually beats either alone | Needs a store with a text field |
- 
-Set it with `overrideSearchType` (`HYBRID` or `SEMANTIC`). If you leave it out, Bedrock picks a strategy for your store.
- 
-###### Metadata filtering
- 
-| Operator | API name | Types |
-|---|---|---|
-| Equals, not equals | `equals`, `notEquals` | string, number, boolean |
-| Greater / less than (or equal) | `greaterThan`, `greaterThanOrEquals`, `lessThan`, `lessThanOrEquals` | number |
-| In, not in | `in`, `notIn` | string list |
-| Starts with, contains | `startsWith`, `stringContains`, `listContains` | string, list |
- 
-- Combine with **`andAll`** and **`orAll`** (up to 5 expressions per group, one level of nesting).
-- `startsWith` is only for OpenSearch Serverless; `startsWith` and `stringContains` are not supported on S3 Vectors or on managed knowledge bases. `in` and `notIn` work best on OpenSearch Serverless and Neptune Analytics.
-- **Time filter trick:** filter on `epoch_modification_time` greater than a number to prefer recent documents.
-- **Implicit filtering:** describe your metadata attributes (`key`, `type`, `description`) in `implicitFilterConfiguration` and a Claude model **builds the filter from the user's question** ("2024 reports from Amazon" becomes company and year filters).
- 
-###### Query handling
- 
-| Technique | What it does | AWS way |
-|---|---|---|
-| **Query rewriting** | Turns a chatty or vague question into a good search query | Orchestration prompt in the KB, or a model call |
-| **Query expansion** | Adds synonyms or related terms | Bedrock model call |
-| **Query decomposition** | Splits a multi-part question into sub-queries, answers each, combines them | `QUERY_DECOMPOSITION` in `RetrieveAndGenerate`; or Lambda or Step Functions for custom flows |
-| **Agentic retrieval** | A model plans, searches repeatedly, checks sufficiency | `AgenticRetrieveStream` on a managed KB |
-| **Multi-turn context** | Uses chat history to resolve "what about Germany?" | `sessionId`, or store history in DynamoDB |
- 
-> Example decomposition: "Who scored higher in the 2022 World Cup final, Argentina or France?" becomes two sub-queries, one per team.
- 
-###### Reranking
- 
-A **reranker model** reads the query and each candidate chunk together and re-scores them, which is more accurate than vector distance alone.
- 
-- Pattern: **retrieve wide (K = 20 to 50), rerank, keep the best 3 to 5.**
-- Fewer, better chunks mean **lower token cost and lower latency** in the generation step.
-- Reranking works on **text only**. Its results override the default ranking.
-- Use it inside `Retrieve` or `RetrieveAndGenerate`, or call `Rerank` directly on results from any source.
- 
-###### Prompt template, citations and guardrails
- 
-| Placeholder | Replaced by | Notes |
-|---|---|---|
-| `$search_results$` | The retrieved chunks | **Required** in the generation template |
-| `$output_format_instructions$` | Formatting and citation instructions | Remove it and **citations disappear** |
-| `$query$` | The user question | Needed for some older models |
-| `$current_time$` | The current time | Optional |
- 
-- Set a custom `textPromptTemplate` under `generationConfiguration`. Say clearly: *answer only from the context, say "I don't know" if it is missing.*
-- Attach **Guardrails** with `guardrailConfiguration`. Use **contextual grounding checks** to catch answers that are not supported by the retrieved text.
-- Inference parameters (`temperature`, `topP`, `maxTokens`, `stopSequences`) go in `inferenceConfig`. Use a **low temperature** for factual answers.
- 
-###### Connecting retrieval to agents and tools
- 
-- **Bedrock Agents** can attach a knowledge base as a tool, and decide when to use it.
-- **Function calling** (Converse API `toolConfig`) lets any application expose "search the knowledge base" as a standard tool.
-- **Model Context Protocol (MCP)** servers can wrap vector search so any MCP client uses one standard interface. Managed knowledge bases also integrate with **Amazon Bedrock AgentCore** (Gateway target) and agent frameworks such as Strands Agents, LangChain, LlamaIndex and CrewAI.
- 
----
- 
-## 🔄 Keeping data fresh
- 
-An out-of-date index is a silent bug. The model answers confidently from old text.
+
+Because the SQL runs against live data, answers are always current and there's no re-embedding. The risk is that the generated SQL can be wrong, so accuracy depends on good descriptions and curated queries. Give the knowledge base's IAM role read-only access. GenerateQuery returns the SQL without running it, which is useful for reviewing queries before trusting them.
+
+So "not embedded" is true, but `sync` still exists for structured stores, and it only carries the schema.
  
 ```mermaid
 graph TD
@@ -902,130 +1363,145 @@ graph TD
 <summary>Does RAG update the model's weights?</summary>
 No. RAG adds retrieved text to the prompt at inference time. The weights stay frozen.
 </details>
- 
+
 <details>
 <summary>What are the three steps of RAG?</summary>
 Retrieve relevant passages, augment the prompt with them, generate a grounded answer.
 </details>
- 
+
 <details>
 <summary>Why must the query use the same embedding model as the documents?</summary>
 Vectors from different models live in different spaces, so distances between them are meaningless. Changing the model means re-embedding everything.
 </details>
- 
+
 <details>
 <summary>Which dimensions does Titan Text Embeddings V2 support?</summary>
 1024 (default), 512 and 256. Smaller vectors save storage with a small accuracy loss.
 </details>
- 
+
 <details>
 <summary>Which vector stores support binary vectors in Bedrock Knowledge Bases?</summary>
 OpenSearch Serverless and OpenSearch managed clusters.
 </details>
- 
+
 <details>
 <summary>What is the default chunking strategy in Bedrock Knowledge Bases?</summary>
 About 300 tokens per chunk, preserving sentence boundaries.
 </details>
- 
+
 <details>
 <summary>How does hierarchical chunking work?</summary>
 Documents are split into large parent chunks and small child chunks. The search matches child chunks, then each child is replaced by its parent to give the model more context.
 </details>
- 
+
 <details>
 <summary>Why can a hierarchical knowledge base return fewer results than requested?</summary>
 `numberOfResults` counts child chunks, and children that share a parent are replaced by that one parent.
 </details>
- 
+
 <details>
 <summary>What does semantic chunking cost extra, and why?</summary>
 It uses a foundation model to judge sentence similarity, so you pay for those model calls on top of embedding.
 </details>
- 
+
 <details>
 <summary>Which parser should you use for PDFs with charts and tables?</summary>
 Bedrock Data Automation or a foundation-model parser. The default parser only extracts text.
 </details>
- 
+
 <details>
 <summary>What happens to text-only PDFs if you choose BDA or a foundation-model parser?</summary>
 The chosen parser is used for all PDFs in the data source, and you pay for it.
 </details>
- 
+
 <details>
 <summary>How do you attach metadata to an S3 document?</summary>
 Add a sidecar file named `<file>.<ext>.metadata.json` containing `metadataAttributes`.
 </details>
- 
+
 <details>
 <summary>What do you need for metadata filtering on OpenSearch Serverless?</summary>
 A vector index that uses the `faiss` engine. An `nmslib` index will not work.
 </details>
- 
+
 <details>
 <summary>What is the difference between `Retrieve` and `RetrieveAndGenerate`?</summary>
 `Retrieve` returns chunks only so you control the prompt and model call. `RetrieveAndGenerate` also calls a model and returns a generated answer with citations.
 </details>
- 
+
 <details>
 <summary>Why add hybrid search?</summary>
 Vector search can miss exact terms such as product codes, error IDs or names. Keyword search catches them, and hybrid combines both.
 </details>
- 
+
 <details>
 <summary>What is the benefit of reranking?</summary>
 It re-scores candidates against the query, so you can retrieve wide, then send only the best few chunks. That raises relevance and cuts tokens and latency.
 </details>
- 
+
 <details>
 <summary>What does query decomposition do?</summary>
 It splits a complex question into smaller sub-queries, retrieves for each, and combines the results into one answer.
 </details>
- 
+
 <details>
 <summary>What is implicit metadata filtering?</summary>
 You describe your metadata attributes, and a supported model (Claude) generates the filter from the user's question.
 </details>
- 
+
 <details>
 <summary>Which store would you pick for relationship-heavy, multi-hop questions?</summary>
 Amazon Neptune Analytics, which enables GraphRAG by combining a graph with vector search.
 </details>
- 
+
 <details>
 <summary>How does a structured-data knowledge base answer questions?</summary>
 It converts the question into SQL, queries Redshift or the Glue Data Catalog directly (no embeddings), and generates an answer.
 </details>
- 
+
 <details>
 <summary>What is the difference between `StartIngestionJob` and `IngestKnowledgeBaseDocuments`?</summary>
 `StartIngestionJob` syncs a whole data source (adds, edits, deletes). `IngestKnowledgeBaseDocuments` adds, updates or deletes specific documents directly, for S3 and custom sources, without a sync.
 </details>
- 
+
 <details>
 <summary>Why do citations disappear from a custom prompt template?</summary>
 The `$output_format_instructions$` placeholder was removed. It is required for citations.
 </details>
- 
+
 <details>
 <summary>What is the difference between context relevance and context coverage?</summary>
 Context relevance asks whether retrieved chunks are relevant to the question. Context coverage asks whether they contain all the information in the reference answer, and needs ground truth.
 </details>
- 
+
 <details>
 <summary>Why use citation precision and citation coverage together?</summary>
 Precision says whether the cited passages are correct. Coverage (like recall) says whether the claims are actually supported by citations. Together they give the full view.
 </details>
- 
+
 <details>
 <summary>Managed vs customer-managed knowledge base: which gives agentic retrieval?</summary>
 The managed knowledge base. The customer-managed type does not support it, but gives you control over the vector database and chunking options.
 </details>
- 
+
 <details>
 <summary>Answers are poor but ingestion succeeded. What do you check first?</summary>
 Parsing and chunking quality, then retrieval settings, before changing the generation model.
+</details>
+
+<details>
+<summary>What does the score in a Retrieve result mean?</summary>
+How close the chunk is to the question, so higher is closer. It is not a percentage or a probability, its scale depends on the store and distance measure, and it is only meaningful when comparing chunks for the same question.
+</details>
+
+<details>
+<summary>What is the sessionId for in RetrieveAndGenerate?</summary>
+It ties several questions into one conversation, so a follow-up like "And in the United States?" is understood in context. Pass the sessionId returned by the previous turn.
+</details>
+
+<details>
+<summary>Why should your code check for empty results before calling the model?</summary>
+With no context the model may answer from its own memory. Returning "I don't know" when nothing was retrieved keeps the answer grounded.
 </details>
  
 
