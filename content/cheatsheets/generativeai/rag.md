@@ -422,7 +422,7 @@ AWS now recommends the **Managed Knowledge Base** for an optimized combination o
  
 ## 🔎 Retrieval and querying
  
-The knowledge base holds **chunks of your documents, each with a vector and some metadata**. This section is about the other half: **asking questions**. We will follow one question all the way through, so every setting has a reason you can see.
+The `Knowledge Base` holds chunks of your documents, each with a vector and some metadata. Retrieval is all about the other half: **asking questions**. We will follow one question all the way through, so every retrieval setting has a reason you can see.
 
 ###### The goal, in plain words
 
@@ -434,7 +434,7 @@ When a user asks a question, three things need to happen:
 
 Think of a librarian and a writer. The librarian goes to the shelves and brings back the right books. The writer reads those books and writes the answer. Bedrock gives you two ways to call this:
 
-- **`Retrieve`**: only the librarian. You get the pages back and do the writing yourself.
+- **`Retrieve`**: only the librarian. You get the books back and do the writing yourself.
 - **`RetrieveAndGenerate`**: librarian and writer in one call. You get the finished answer with citations.
 
 ![Which steps Retrieve and RetrieveAndGenerate cover](/images/uploads/rag-retrieve-vs-generate.svg)
@@ -456,7 +456,7 @@ Think of a librarian and a writer. The librarian goes to the shelves and brings 
 
 ---
 
-###### A tiny knowledge base to follow along
+###### A tiny Knowledge Base to follow along
 
 Imagine a company handbook with just six chunks. The facts are made up and the scores are illustrative, but the situation is realistic.
 
@@ -475,7 +475,13 @@ The question we will use:
 How many weeks of parental leave do I get in Germany?
 {{% /callout %}}
 
-The right answer is **16 weeks**, from chunk A. Notice the traps: chunk B is an **old version** of the same policy, and chunk C is about **another country**. A search that only looks at meaning will happily return both.
+The right answer is **16 weeks**, from chunk A. 
+
+Notice the traps though: 👉 
+- chunk B is an **old version** of the same policy, 
+- chunk C is about **another country**. 
+
+A search that only looks at meaning will happily return both.
 
 ---
 
@@ -614,32 +620,60 @@ for r in resp["retrievalResults"]:
 | `score` | Use it to **order** results and to spot a weak match. Do not read it as a percentage |
 
 {{% callout note %}}
-**An empty `retrievalResults` is information.** It means nothing passed the filter or matched. Your code should answer "I don't know" instead of calling the model with no context, otherwise the model may answer from memory.
+An empty `retrievalResults` means nothing passed the filter or matched. Your code should answer `I don't know` instead of calling the model with no context, otherwise the model may answer from memory.
 {{% /callout %}}
 
-**Doing steps 4 and 5 yourself.** After `Retrieve` you build the prompt and call a model. This is the "full control" path:
+**Putting it all together.** The following example performs retrieval, filtering, reranking, prompt construction, generation, and the no-results guard in one flow:
 
 {{< tabs name="Retrieve then generate" >}}
 {{% tab name="TypeScript" %}}
 ```ts
+import { BedrockAgentRuntimeClient, RetrieveCommand } from "@aws-sdk/client-bedrock-agent-runtime";
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 
-const runtime = new BedrockRuntimeClient({ region: "us-east-1" });
+const region = "us-east-1";
+const agentRuntime = new BedrockAgentRuntimeClient({ region });
+const runtime = new BedrockRuntimeClient({ region });
+
 const question = "How many weeks of parental leave do I get in Germany?";
 
-const found = await client.send(new RetrieveCommand({
+// Steps 1-3: retrieve, filter, and rerank the chunks.
+const found = await agentRuntime.send(new RetrieveCommand({
   knowledgeBaseId: "KB_ID",
   retrievalQuery: { text: question },
+  retrievalConfiguration: {
+    vectorSearchConfiguration: {
+      numberOfResults: 20,                        // K: fetch 20 candidates
+      overrideSearchType: "HYBRID",               // semantic plus keyword search
+      filter: {
+        andAll: [
+          { equals: { key: "region", value: "EMEA" } },
+          { greaterThanOrEquals: { key: "year", value: 2026 } },
+        ],
+      },
+      rerankingConfiguration: {
+        type: "BEDROCK_RERANKING_MODEL",
+        bedrockRerankingConfiguration: {
+          modelConfiguration: { modelArn: "RERANK_MODEL_ARN" },
+          numberOfRerankedResults: 3,
+        },
+      },
+    },
+  },
 }));
+
 const chunks = found.retrievalResults ?? [];
 
+// Steps 4-6: do not call the model if retrieval found no chunks.
 if (chunks.length === 0) {
-  console.log("I don't know based on the handbook.");         // do not call the model with no context
+  console.log("I don't know based on the handbook.");
 } else {
+  // Step 4: build numbered context for the prompt.
   const context = chunks
     .map((c, i) => `[${i + 1}] (${c.location?.s3Location?.uri ?? "unknown source"})\n${c.content?.text ?? ""}`)
     .join("\n\n");
 
+  // Step 5: generate an answer using only that context.
   const reply = await runtime.send(new ConverseCommand({
     modelId: "MODEL_ID",
     system: [{ text: "Answer ONLY from the context. If it is missing, say you don't know. Cite sources like [1]." }],
@@ -647,9 +681,11 @@ if (chunks.length === 0) {
     inferenceConfig: { temperature: 0.2, maxTokens: 500 },
   }));
 
+  // Step 6: display the answer and let it show the cited source IDs.
   const block = reply.output?.message?.content?.[0];
   console.log(block && "text" in block ? block.text : "");
 }
+
 ```
 {{% /tab %}}
 {{< /tabs >}}
@@ -669,20 +705,38 @@ import { RetrieveAndGenerateCommand } from "@aws-sdk/client-bedrock-agent-runtim
 
 const answer = await client.send(
   new RetrieveAndGenerateCommand({
-    input: { text: "How many weeks of parental leave do I get in Germany?" },   // the question
+    input: { text: "How many weeks of parental leave do I get in Germany?" },
     retrieveAndGenerateConfiguration: {
       type: "KNOWLEDGE_BASE",
       knowledgeBaseConfiguration: {
         knowledgeBaseId: "KB_ID",
-        modelArn: "MODEL_OR_INFERENCE_PROFILE_ARN",     // the model that WRITES the answer
-        retrievalConfiguration: {                       // same options as Retrieve
-          vectorSearchConfiguration: { numberOfResults: 5 },
+        modelArn: "MODEL_OR_INFERENCE_PROFILE_ARN",
+        retrievalConfiguration: {
+          vectorSearchConfiguration: {
+            numberOfResults: 20,                        // K: fetch 20 candidates
+            overrideSearchType: "HYBRID",               // "SEMANTIC" or "HYBRID"
+            filter: {
+              andAll: [
+                { equals: { key: "region", value: "EMEA" } },
+                { greaterThanOrEquals: { key: "year", value: 2026 } },
+              ],
+            },
+            rerankingConfiguration: {
+              type: "BEDROCK_RERANKING_MODEL",
+              bedrockRerankingConfiguration: {
+                modelConfiguration: { modelArn: "RERANK_MODEL_ARN" },
+                numberOfRerankedResults: 3,
+              },
+            },
+          },
         },
         orchestrationConfiguration: {                   // optional: pre-process the question
           queryTransformationConfiguration: { type: "QUERY_DECOMPOSITION" },
         },
-        generationConfiguration: {                      // optional: control the writing step
-          promptTemplate: { textPromptTemplate: "...see the prompt template section..." },
+        generationConfiguration: {
+          promptTemplate: {
+            textPromptTemplate: "Answer ONLY from the search results below. If they do not contain the answer, say you do not know.\n\nSearch results:\n$search_results$\n\nQuestion: $query$\n\n$output_format_instructions$",
+          },
           guardrailConfiguration: { guardrailId: "GR_ID", guardrailVersion: "1" },
           inferenceConfig: { textInferenceConfig: { temperature: 0.2, maxTokens: 600 } },
         },
@@ -710,10 +764,27 @@ resp = rt.retrieve_and_generate(
         "knowledgeBaseConfiguration": {
             "knowledgeBaseId": "KB_ID",
             "modelArn": "MODEL_OR_INFERENCE_PROFILE_ARN",          # the model that WRITES the answer
-            "retrievalConfiguration": {"vectorSearchConfiguration": {"numberOfResults": 5}},
+            "retrievalConfiguration": {"vectorSearchConfiguration": {
+                "numberOfResults": 20,                            # K: fetch 20 candidates
+                "overrideSearchType": "HYBRID",                   # or "SEMANTIC"
+                "filter": {"andAll": [                            # the hard rules
+                    {"equals": {"key": "region", "value": "EMEA"}},
+                    {"greaterThanOrEquals": {"key": "year", "value": 2026}},
+                ]},
+                "rerankingConfiguration": {
+                    "type": "BEDROCK_RERANKING_MODEL",
+                    "bedrockRerankingConfiguration": {
+                        "modelConfiguration": {"modelArn": "RERANK_MODEL_ARN"},
+                        "numberOfRerankedResults": 3,
+                    },
+                },
+            }},
             "orchestrationConfiguration": {
                 "queryTransformationConfiguration": {"type": "QUERY_DECOMPOSITION"}},
             "generationConfiguration": {
+                "promptTemplate": {
+                    "textPromptTemplate": "Answer ONLY from the search results below. If they do not contain the answer, say you do not know.\n\nSearch results:\n$search_results$\n\nQuestion: $query$\n\n$output_format_instructions$",
+                },
                 "guardrailConfiguration": {"guardrailId": "GR_ID", "guardrailVersion": "1"},
                 "inferenceConfig": {"textInferenceConfig": {"temperature": 0.2, "maxTokens": 600}},
             },
@@ -755,7 +826,17 @@ print(resp["sessionId"])           # keep it to continue the conversation
 }
 ```
 
-**How to read the citations.** The answer is split into **parts**. Each entry in `citations` says: *"this part of the answer (`textResponsePart.text`, found at positions `span` in `output.text`) is supported by these chunks (`retrievedReferences`)"*. In a chat interface that is how a `[1]` marker becomes a clickable source.
+###### How to read the citations
+
+| Field | Meaning |
+|---|---|
+| `output.text` | The complete answer generated by the model |
+| `citations[].generatedResponsePart.textResponsePart.text` | The part of the answer covered by this citation |
+| `...textResponsePart.span` | The character positions of that text within `output.text` |
+| `citations[].retrievedReferences` | The knowledge-base chunks used to support that answer part |
+| `retrievedReferences[].location.s3Location.uri` | The source document that the chunk came from |
+
+In the example, the citation connects the sentence *“Employees in Germany get 16 weeks of paid parental leave.”* to the matching passage in `handbook-de.pdf`. A chat interface can use this structure to turn a source marker such as `[1]` into a link to that document or passage.
 
 **Multi-turn conversations with `sessionId`.** Follow-up questions are often meaningless on their own:
 
@@ -845,7 +926,7 @@ graph LR
 
 **Knob 3: semantic or hybrid search.**
 
-- **Symptom:** the question contains an exact code, ID or name (`HR-4471`, `StartIngestionJob`) and the right chunk is missing or ranked low.
+- **Symptom:** the question contains an exact code, ID or name (`HR-4471`) and the right chunk is missing or ranked low.
 - **Why:** vectors capture *meaning*. An ID has almost no meaning, so a chunk about "sabbatical leave" can outrank the chunk that literally contains `HR-4471`.
 - **Fix:** hybrid search adds **keyword matching (BM25)** and combines both scores.
 
@@ -929,7 +1010,12 @@ Start simple and add **one** knob at a time, measuring after each change (see th
 
 ###### Connecting retrieval to agents and tools
 
-So far the **application** decided to search. Sometimes the **model** should decide: a question like "hello" needs no search, but "what is our leave policy?" does. For that, you describe retrieval to the model as a **tool** (a function it may ask you to run). The model replies "please run `search_handbook` with this query", your code runs `Retrieve`, and you return the chunks so the model can answer.
+In a basic RAG app, the application decides when to search. With an agent, the model can decide.
+
+1. Give the model a tool that searches the knowledge base, such as `search_handbook`.
+2. The model calls the tool when the question needs source documents.
+3. Your code runs `Retrieve` and sends the results back to the model.
+4. The model uses those results to answer the question and add citations.
 
 ```mermaid
 graph TD
@@ -1091,8 +1177,6 @@ question → model writes SQL using the schema, descriptions and examples
 
 Because the SQL runs against live data, answers are always current and there's no re-embedding. The risk is that the generated SQL can be wrong, so accuracy depends on good descriptions and curated queries. Give the knowledge base's IAM role read-only access. GenerateQuery returns the SQL without running it, which is useful for reviewing queries before trusting them.
 
-So "not embedded" is true, but `sync` still exists for structured stores, and it only carries the schema.
- 
 ```mermaid
 graph TD
     C["Content changes"] --> Q1{"How fast must<br/>it be searchable?"}
@@ -1210,53 +1294,6 @@ Amazon Bedrock **RAG evaluation** uses an LLM as the judge. It works for Knowled
  
 ---
  
-## 🧭 AIP-C01 exam map
- 
-RAG and vector stores sit mostly in **Domain 1 (31% of scored content)**, with RAG-related skills in Domains 3, 4 and 5. The exam has 65 scored and 10 unscored questions, a 180-minute limit, multiple choice and multiple response, and a passing scaled score of 750 out of 1000. Scoring is compensatory, so you pass on the overall score rather than per domain.
- 
-| Skill | What to know | Section above |
-|---|---|---|
-| **1.4.1** Vector database architectures | Bedrock KBs, OpenSearch with Neural plugin, RDS plus S3, DynamoDB plus vector DB | Vector stores |
-| **1.4.2** Metadata frameworks | S3 object metadata, custom attributes, tags, filters | Metadata |
-| **1.4.3** High-performance vector architectures | Sharding, multi-index, hierarchical indexing | DIY tab |
-| **1.4.4** Integration components | Connectors to document systems, wikis, knowledge bases | Data sources |
-| **1.4.5** Data maintenance | Incremental updates, change detection, scheduled refresh | Keeping data fresh |
-| **1.5.1** Document segmentation | Bedrock chunking, Lambda fixed-size, hierarchical by structure | Chunking |
-| **1.5.2** Embedding selection | Titan dimensions and domain fit, batch embedding with Lambda | Embeddings |
-| **1.5.3** Vector search deployment | OpenSearch, Aurora pgvector, Bedrock KBs | Vector stores |
-| **1.5.4** Advanced search | Semantic, **hybrid**, **rerankers** | Retrieval |
-| **1.5.5** Query handling | Query expansion, decomposition, transformation | Query handling |
-| **1.5.6** Consistent access mechanisms | Function calling, **MCP** clients, standard retrieval APIs | Tool use |
-| **3.1.3** Reduce hallucination | KB grounding, confidence, semantic similarity checks, JSON schema | Security and grounding |
-| **3.3.2** Data source tracking | Source attribution, Glue Data Catalog, CloudTrail | Security |
-| **4.1.4**, **4.2.2** Caching and retrieval performance | Semantic and prompt caching, index optimization, hybrid scoring | Cost and performance |
-| **4.3.5** Vector store operations | Monitoring, automated index optimization, data quality checks | Cost and performance |
-| **5.1.5**, **5.1.6** RAG evaluation | LLM-as-judge, relevance scoring, context matching, retrieval latency | Evaluate |
-| **5.2.1**, **5.2.4** Troubleshooting | Context overflow, chunking remediation, embedding diagnostics, drift | Troubleshooting guide |
- 
-> **Exam-style shortcuts:**
-> - *Ingestion works but answers are poor* → inspect **parsing and chunking** before changing the model
-> - *Tables or charts in PDFs ignored* → **BDA or foundation-model parser**, not the default parser
-> - *Long manuals: precise match plus broad context* → **hierarchical chunking**
-> - *Keep related ideas together in prose* → **semantic chunking** (extra model cost)
-> - *Exact codes, IDs or names missed* → **hybrid search**
-> - *Right chunks, wrong order, or too many tokens* → **reranker**
-> - *Filter by region, date or department* → **metadata** (sidecar file), **implicit filtering** with Claude
-> - *Multi-part question* → **query decomposition** (or agentic retrieval on a managed KB)
-> - *Multi-hop relationship questions* → **Neptune Analytics GraphRAG**
-> - *Natural-language questions over warehouse tables* → **structured KB** (Redshift or Glue Data Catalog) with SQL generation
-> - *Cheapest store for a large, modest-traffic corpus* → **S3 Vectors**
-> - *Already on Postgres, want SQL plus vectors* → **Aurora pgvector**
-> - *Need binary vectors* → **OpenSearch** (Serverless or managed)
-> - *Least operational effort* → **Managed Knowledge Base**
-> - *Control over the vector DB and chunking* → **Customer-managed Knowledge Base**
-> - *Need freshness within seconds* → **direct ingestion**; *within minutes* → **event-driven sync**
-> - *Different documents for different users* → **metadata filters or ACL-aware retrieval**
-> - *Changed the embedding model* → **re-embed everything into a new index**
-> - *Judge retrieval separately from generation* → **RAG evaluation, retrieve-only**
- 
----
- 
 ## 🔚 Summary
  
 ```mermaid
@@ -1303,40 +1340,6 @@ graph TD
 | **Managed KB** | Bedrock runs the store, embeddings and reranking |
 | **Faithfulness** | The answer is supported by the retrieved text |
 | **Context relevance and coverage** | Retrieved chunks are relevant, and contain what is needed |
- 
-## ✅ Remember
- 
-- [x] RAG changes **what the model reads**, not **what it knows**: the weights stay frozen
-- [x] **Retrieve → Augment → Generate**
-- [x] Embed queries with the **same model** as the documents
-- [x] **Parsing and chunking quality** cap retrieval quality
-- [x] **Hierarchical** = search small, return big
-- [x] **Hybrid** search finds exact terms, **reranking** fixes the order
-- [x] **Metadata** enables filtering, access control and citations
-- [x] **Retrieve wide, rerank, send few**
-- [x] Keep the index **fresh** with sync, events or direct ingestion
-- [x] Evaluate **retrieval and generation separately**
-- [x] **Citations** and **guardrails** are part of the design, not extras
-- [ ] Fine-tune a model to keep facts up to date (use RAG!)
-- [ ] Change the embedding model without re-embedding
-- [ ] Blame the LLM before checking the chunks
- 
-<details>
-<summary>🧪 Practice lab: build, break and fix a knowledge base</summary>
- 
-1. Put 10 to 20 documents (an employee handbook split into policies works well) in an S3 bucket. Add a `.metadata.json` sidecar to each with `department`, `region` and `year`.
-2. Create a knowledge base with a **default** chunking strategy and a vector store of your choice. Sync, then ask 10 questions and note which fail.
-3. In the console test window, ask the same questions with **`Retrieve`** only, and read the returned chunks. Which chunks are wrong or incomplete?
-4. Create a second data source (or knowledge base) with **hierarchical** chunking. Compare results.
-5. Try **hybrid** vs **semantic** search with a question that contains an exact code (for example a policy ID).
-6. Add a **metadata filter** (`region = "EMEA"`) and then try **implicit filtering**.
-7. Turn on a **reranker** and request 20 results, keeping 5. Compare answers and latency.
-8. Enable **query decomposition** and ask a two-part question.
-9. Add a **guardrail** and ask something the documents do not cover. Does it say "I don't know"?
-10. Run a **RAG evaluation** (retrieve-only) with 10 to 20 reference questions, then change one setting and compare scores.
-11. Add an S3 event, EventBridge rule and Lambda that calls `StartIngestionJob` when a file changes. Delete a file and confirm it stops appearing in answers.
- 
-</details>
  
 ---
  
