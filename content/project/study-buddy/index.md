@@ -29,7 +29,7 @@ Learn RAG by building a study assistant for our own notes
 
 We will build **Study Buddy**: an assistant that answers exam questions **from our own cheatsheets**, shows **which page and section** the answer came from, and says **"I don't know"** when our notes don't cover the question.
 
-{{% callout question %}}
+{{% callout note %}}
 **The problem it solves:** our notes are spread over many pages, the exam is close, and we cannot always remember *where* we wrote something or *what words* we used. We want to ask a question in our own words and land on the right paragraph.
 {{% /callout %}}
 
@@ -41,50 +41,6 @@ We will build **Study Buddy**: an assistant that answers exam questions **from o
 | **A free test set** | Every `<details>` flashcard at the bottom of a page is a **question with a reference answer** |
 | **It is the exam material** | Every lab doubles as revision |
 | **A real outcome** | We keep using the result after the labs end |
-
-###### How Study Buddy grows
-
-```mermaid
-graph LR
-    A["Foundations<br/>Labs 0 and 1<br/>setup, meaning search"] --> B["Build by hand<br/>Labs 2 and 3<br/>RAG from scratch,<br/>real vector store"]
-    B --> C["Go managed<br/>Labs 4 to 6<br/>Knowledge Base,<br/>chunking, hybrid, rerank"]
-    C --> D["Operate<br/>Labs 7 and 8<br/>auto-refresh,<br/>evaluation"]
-```
-
-| Lab | Study Buddy becomes | Concepts | Time | In this page |
-|---|---|---|---|---|
-| **0** | A project, a corpus and a test set | Setup, model access, cost guardrails | 60 to 90 min | ✅ Full detail |
-| **1** | A trusted "search by meaning" | Embeddings, similarity, dimensions, same-model rule | 60 min | ✅ Full detail |
-| **2** | **v1: answers with citations** | Chunking, retrieve, augment, generate, setup vs ingestion vs query | 2 hours | ✅ Full detail |
-| **3** | v2: a real vector store | Index creation, dimension, metadata | 1 to 2 hours | 📋 Outline |
-| **4** | v3: Bedrock Knowledge Base | Sync, Retrieve, RetrieveAndGenerate, citations | 2 hours | 📋 Outline |
-| **5** | v4: tuned chunking | Parsers, fixed, hierarchical, semantic | 2 hours | 📋 Outline |
-| **6** | v5: precise lookups | Hybrid search, rerank, decomposition, guardrails | 2 hours | 📋 Outline |
-| **7** | v6: updates itself | Sync, events, direct ingestion | 1 to 2 hours | 📋 Outline |
-| **8** | v7: measured | RAG evaluation, troubleshooting | 2 hours | 📋 Outline |
-| **9** | v8: the same app in LangChain.js | Frameworks vs raw SDK, retrievers, chains, tool use | 2 hours | 📋 Outline |
-| **10** | v9: our site first, the web as fallback | Bedrock Flows, condition routing, web grounding, citations | 2 to 3 hours | 📋 Outline |
-
-###### Ground rules that make the labs work
-
-- **Predict, then run.** Before each experiment, we write down what we expect and why. A wrong prediction is where the learning is.
-- **Keep a lab journal** (`journal.md` in the project). Every lab ends with a few lines: what surprised us, what broke, what we changed.
-- **Commit after every lab.** We will want to compare versions.
-- **Never test on what we indexed.** The flashcards are our *test set*, so they are kept **out** of the index. Otherwise the system "finds" the question it was just handed.
-
-###### Python is not needed
-
-All labs use **TypeScript** with the AWS SDK for JavaScript v3. The Python snippets in the [RAG]({{< ref "/cheatsheets/generativeai/rag.md" >}}) cheatsheet only show the *shape* of each API call. The names and parameters carry over one to one:
-
-| Cheatsheet (Python `boto3`) | TypeScript (SDK v3) | Package |
-|---|---|---|
-| `invoke_model` | `InvokeModelCommand` | `@aws-sdk/client-bedrock-runtime` |
-| `converse` | `ConverseCommand` | `@aws-sdk/client-bedrock-runtime` |
-| `retrieve` | `RetrieveCommand` | `@aws-sdk/client-bedrock-agent-runtime` |
-| `retrieve_and_generate` | `RetrieveAndGenerateCommand` | `@aws-sdk/client-bedrock-agent-runtime` |
-| `start_ingestion_job` | `StartIngestionJobCommand` | `@aws-sdk/client-bedrock-agent` |
-
-Parameter names such as `knowledgeBaseId` and `retrievalQuery` are identical. We send a command with `client.send(new XCommand({...}))`. If we prefer Java later, the same operations exist in the AWS SDK for Java v2 (`BedrockRuntimeClient`, `BedrockAgentRuntimeClient`).
 
 {{% callout warning %}}
 **Cost guardrail.** Labs 0 to 2 use only a text-embedding model and one small chat model, and the whole corpus is about 100,000 characters. A full ingest costs a fraction of a cent at current list prices (check the Bedrock pricing page). Later labs add services that bill by the hour (OpenSearch, Neptune, Redshift), so each of those labs ends with a **cleanup** step. Set the budget alert in Lab 0 first.
@@ -107,9 +63,9 @@ Parameter names such as `knowledgeBaseId` and `retrievalQuery` are identical. We
 - [ ] Our cheatsheet pages as `.md` files (this lab uses `prompts.md`, `generative-ai.md`, `finetuning.md` and `rag.md`)
 
 ###### 0.2 Permissions
-
-For the labs, an identity that can call Bedrock models is enough. This policy is intentionally broad, so tighten it later:
-
+ 
+Our scripts call AWS using **credentials**, and those credentials belong to an **identity**. For Labs 0 to 2 that identity needs permission to call Bedrock models. This policy grants exactly that. Save it as `bedrock-invoke-policy.json`:
+ 
 ```json
 {
   "Version": "2012-10-17",
@@ -122,13 +78,68 @@ For the labs, an identity that can call Bedrock models is enough. This policy is
   ]
 }
 ```
-
+ 
+This is an **identity-based policy**. It is not a role, and nothing creates or attaches it automatically, so we do that ourselves. It is intentionally broad (`"Resource": "*"`) for a personal learning account, so tighten it later. Two facts worth remembering for the exam: the Converse API is authorized by `bedrock:InvokeModel`, and ConverseStream by `bedrock:InvokeModelWithResponseStream`, which is why the policy lists those two actions.
+ 
+There are two common ways to give a person on a personal account this permission. Pick one:
+ 
+{{< tabs name="Create the identity" >}}
+{{% tab name="IAM user with access keys" %}}
+The simplest option. Run these with an **administrator** identity (not the root user for daily work; the account's first admin user or an SSO admin session is fine). Replace `ACCOUNT_ID` with our 12-digit account number:
+ 
+```bash
+aws iam create-policy --policy-name StudyBuddyBedrockInvoke --policy-document file://bedrock-invoke-policy.json
+aws iam create-user --user-name study-buddy-dev
+aws iam attach-user-policy --user-name study-buddy-dev --policy-arn arn:aws:iam::ACCOUNT_ID:policy/StudyBuddyBedrockInvoke
+aws iam create-access-key --user-name study-buddy-dev
+```
+ 
+The last command prints an **access key ID** and a **secret access key**. The secret is shown once. We type both into `aws configure` in the next step. In the console the same thing is: IAM, then **Policies**, **Create policy** (JSON tab), then **Users**, **Create user**, **Attach policies directly**, then the user's **Security credentials** tab, **Create access key**.
+ 
+Access keys are long-lived secrets, so never put them in code, in `.env`, or in Git, and delete the key when we finish the labs (see Cleanup at the end of this page).
+{{% /tab %}}
+{{% tab name="IAM Identity Center (SSO)" %}}
+Better security, because credentials are short-lived. In **IAM Identity Center**:
+ 
+1. Create a **permission set** (for example `StudyBuddyBedrock`) with the policy above as an **inline policy** (or create the managed policy first and attach it).
+2. **Assign** our user (or group) to our AWS account with that permission set.
+3. In the next step, `aws configure sso` signs us in, and AWS creates a **role** behind the scenes in our account for that permission set. That is the only "role" involved in Labs 0 to 2, and we never create it by hand.
+{{% /tab %}}
+{{< /tabs >}}
+ 
+{{% callout note %}}
+**Where roles appear later.** Roles are what AWS *services* use. We meet them when we build things: the Lambda execution role in Lab 11 of the Exam Labs page (CDK creates it for us), and the knowledge base's service role in Lab 4, which lets Bedrock read our S3 bucket and write to the vector store. From Lab 4 on, our own identity also needs more permissions (for example `bedrock:Retrieve`, `bedrock:RetrieveAndGenerate`, `bedrock:StartIngestionJob`, plus S3 access and permission to create the knowledge base). Each lab lists what it needs. Many people keep an administrator identity for setup and use this narrower one for running the app.
+{{% /callout %}}
+ 
+Now give the command line those credentials (use the tab that matches how we created the identity):
+ 
 {{< tabs name="AWS credentials" >}}
 {{% tab name="Access keys" %}}
+Use the keys of the **`study-buddy-dev`** user we just created, and store them under their own **named profile** so our administrator credentials (the ones used to create the user) stay untouched:
+ 
 ```bash
-aws configure
+aws configure --profile study-buddy-dev
 ```
-It asks for four things: the access key ID, the secret access key, a default region (for example `us-east-1`) and an output format (`json`). The command is the same on every system.
+ 
+It asks for four things: the access key ID, the secret access key (both from `create-access-key`), a default region (for example `us-east-1`) and an output format (`json`). The command is the same on every system. Then tell the tools to use that profile:
+ 
+| Shell | Command | Lasts for |
+|---|---|---|
+| macOS / Linux | `export AWS_PROFILE=study-buddy-dev` | this terminal window |
+| Windows Command Prompt | `set AWS_PROFILE=study-buddy-dev` | this window (`setx AWS_PROFILE study-buddy-dev` keeps it for new windows) |
+| Windows PowerShell | `$env:AWS_PROFILE="study-buddy-dev"` | this window |
+ 
+We can also put the line `AWS_PROFILE=study-buddy-dev` in the project's `.env` file in step 0.5. Check who we are:
+ 
+```bash
+aws sts get-caller-identity
+```
+ 
+The `Arn` in the answer must end with `user/study-buddy-dev`. If it shows our admin user or root instead, the wrong profile is active.
+ 
+{{% callout warning %}}
+**Order matters.** Creating the user needs an administrator identity. Running plain `aws configure` (without `--profile`) overwrites the *default* profile, which may be that administrator. Use `--profile study-buddy-dev` so nothing gets overwritten.
+{{% /callout %}}
 {{% /tab %}}
 {{% tab name="IAM Identity Center (SSO)" %}}
 ```bash
@@ -136,13 +147,13 @@ aws configure sso
 aws sso login --profile labs
 ```
 `aws configure sso` asks for a few details and a profile name (we use `labs`). Both commands are the same on every system. Then tell the tools which profile to use. This is the part that differs:
-
+ 
 | Shell | Command | Lasts for |
 |---|---|---|
 | macOS / Linux | `export AWS_PROFILE=labs` | this terminal window |
 | Windows Command Prompt | `set AWS_PROFILE=labs` | this window (use `setx AWS_PROFILE labs` to keep it, then open a new window) |
 | Windows PowerShell | `$env:AWS_PROFILE="labs"` | this window |
-
+ 
 Our TypeScript code can also read it from the `.env` file we create in 0.5 (add the line `AWS_PROFILE=labs`), because the SDK looks the profile up when it first signs a request. If that does not work on your machine, set it in the shell as above. The `aws sso login --profile labs` step always needs the flag. Run it again whenever the session expires.
 {{% /tab %}}
 {{< /tabs >}}
@@ -1225,5 +1236,4 @@ Cost noticed (if any):
 
 ###### 🧹 Cleanup
 
-Labs 0 to 2 create **no cloud resources**: only local files and a few model calls. From Lab 3 on, each lab ends with an explicit cleanup list (vector stores, knowledge bases, Lambda functions, EventBridge rules, S3 buckets). Delete things the same day.
-
+Labs 0 to 2 create **no billable cloud resources**: only local files and a few model calls. They do create an IAM policy and a user (or an SSO permission set), which cost nothing. When we are completely done, delete the user's **access key** first (`aws iam delete-access-key`), then the user and the policy, or remove the SSO assignment. From Lab 3 on, each lab ends with an explicit cleanup list (vector stores, knowledge bases, Lambda functions, EventBridge rules, S3 buckets). Delete things the same day.
