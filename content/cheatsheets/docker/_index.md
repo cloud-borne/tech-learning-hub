@@ -1,13 +1,13 @@
 ---
 # Title, summary, and page position.
 linktitle: Docker
-summary: Docker CheatSheet
+summary: Docker
 weight: 3
 icon: book
 icon_pack: fas
 
 # Page metadata.
-title: Docker CheatSheet
+title: Docker
 date: "2018-09-09T00:00:00Z"
 type: book  # Do not modify.
 draft: false
