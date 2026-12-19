@@ -22,7 +22,6 @@ image:
 
 ---
 
-
 Learn RAG by building a study assistant for our own notes
 
 <!--more-->

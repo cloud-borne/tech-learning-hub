@@ -1,6 +1,6 @@
 ---
 title: Big Picture
-linktitle: Big Picture
+linktitle: 📸 Big Picture
 type: book
 date: "2019-05-05T00:00:00+01:00"
 tags:
@@ -9,51 +9,228 @@ tags:
 weight: 10
 ---
 
-What is Docker - Big 📸
+Understand Docker from the client command down to the operating-system kernel.
 
 <!--more-->
-### Overview
 
-We use the command line to create a new container. The client takes the command and makes the appropriate API request to the containers/create endpoint here in the engine. Hey, create me a container, yeah. And the engine here pulls together all of the required kernel stuff, and out pops a container. It is a beautiful thing, but this is all big picture stuff.
+## 🔎 Overview
 
-![Docker-VM](/images/uploads/docker-internals-1.png)
+Docker is a platform for creating, deploying, and managing containers. A container is a lightweight, portable, isolated environment that helps an application behave consistently across development, test, and production systems.
 
-### Kernel Internals
+```text
+Docker client
+      │  docker run
+      ▼
+Docker daemon / engine
+      │  create and manage containers
+      ▼
+Containers
+```
 
- We use two main building blocks when we're building containers: **namespaces** and **control groups**.
- Both of them are Linux kernel primitives. And now we've got equivalents on Windows. Hooray!
+![Docker architecture: client, engine, and containers](/images/uploads/docker-internals-1.png)
 
-#### Namespaces
+{{% callout note %}}
+**The main flow**
 
-Namespaces are about **isolation**. Let us take an operating system and carve it into multiple isolated virtual operating systems. It's a bit like hypervisors and virtual machines. So in the hypervisor world, we take a single **physical machine** with all of its resources, like CPU and RAM, and we carve out one or more virtual machines, and each one gets a down slice of virtual CPU, virtual memory, virtual networking, virtual storage, the whole shebang. Well, in the container world, we use namespaces to take a single **operating system** with all of its resources, which tend to be higher‑level constructs like file systems and process trees and users, and we carve all of that up into multiple virtual operating systems called containers. Well, each container gets its own virtual or containerized root file system, its own process tree, its own Eth0 interface, its own root user, the full monty.
+1. The **Docker client** receives a command such as `docker container run`.
+2. The **Docker engine/daemon** processes the command and exposes Docker's REST API.
+3. The engine creates and manages containers through containerd and an OCI runtime.
+4. Containers share the host kernel but use kernel isolation and resource controls.
+{{% /callout %}}
 
-![Docker-VM](/images/uploads/docker-internals-2.png)
+## 🧱 How containers work
 
-And just the way a virtual server in the hypervisor world looks, tastes, and smells like a regular physical server, in the container world, each container looks, smells, and feels exactly like a regular OS. Only it's not. All three of these here are sharing a single kernel on the host.
+Modern containers combine three operating-system capabilities:
 
- But everything's isolated so that the stuff inside of one container doesn't even know about these others over here. It's ignorant.
+{{< accordion "Namespaces: isolation" open >}}
 
- the concept's the same for Linux and Windows. Slice and dice the OS and provide isolation. So that's namespaces, and it's great and all.
+Namespaces carve one operating system into separate virtual views. Linux provides namespaces and Windows provides equivalent behavior.
 
-#### Control groups
+Each container can receive its own:
 
-Control groups are about grouping objects and setting **limits**. Like any multi‑tenant system, there's always the fear of noisy neighbors. I mean, the last thing that container A wants here is D over here throwing all‑night parties and chewing through all the CPU and RAM. So to realistically have containers, you know, something that you'd run in production, we need something to police the consumption of system resources. In the Linux world, this is control groups. And if you're cool, you call them cgroups. In Windows, it's job objects. But credit to the Microsoft folks. They seem to be playing nice and generally calling them control groups as well. After all, they do a similar thing, and who wants multiple names for everything. But call them what you want. The idea is to group processes and impose limits. Now I'm sure you've already got it. But control groups let us say, okay, container A over here is only going to get this amount of CPU, this amount of memory, and this amount of disk IO and then container B this amount and these as well. And with these two technologies, namespaces and control groups, we have got a realistic shot at workable containers.
+- Virtual root file system
+- Process tree
+- Network interface
+- Root user
 
-#### Union File System
+Containers share the same host kernel, but the operating-system resources assigned to one container are isolated from the others.
 
-Oh, and a union file system or some way of combining a bunch of read‑only file systems or block devices, lashing a writeable layer on top, and presenting them to the system is a unified view.
+{{< /accordion >}}
 
-Take these three, and we have got modern containers. And that's exactly what Docker did. It came along, and it made all of this easy. And the rest is history.
+{{< accordion "Control groups: resource limits" >}}
 
-### Docker Engine
+Control groups, or **cgroups** on Linux, group processes and impose resource limits. Windows commonly calls the equivalent mechanism **job objects** or control groups.
 
- We have got the Docker client where we slap in commands like docker container run. We've got the daemon implementing the REST API. Containerd here is the container supervisor that handles execution of the lifecycle operations, things like start, stop, pause, and unpause. And we've got the OCI layer that does the interfacing with the kernel. All right, on Linux, it works like this. The client asks the daemon for a new container. The daemon gets containerd to start and manage containers, and runc at the OCI layer actually builds them. Runc, by the way, is the reference implementation of the OCI runtime spec, and it's the default runtime for a vanilla installation of Docker. Now Docker on Linux has looked like this since 1. 11 way back in April 2016. But that's just Linux. Things are a bit different on Windows. We still got the client and the daemon here at the top. But instead of containerd in the OCI layer, we've got something called the compute services layer. Now, okay, I suppose that does make it architecturally a bit different, but the user experience is the same. This kind of plumbing stuff here at these kind of layers, it's interesting, but it's all super low level. Day to day, we're not affected. I mean, the API up here on Windows is exactly the same, so no stress. Now we'll want to throw Microsoft a bone here. They're not doing anything nefarious or trying to be different. In fact, they're doing a cracking job in the community. It was just a timing thing. So at the same time that Docker was doing all of this refactoring into containerd and runc, Microsoft was also getting ready to ship Server 2016. Now in order for them to hit their ship dates, they just couldn't wait for containerd and the OCI stuff to bake. So we ended up with some low‑level differences. Now I'll give my opinion here, which I probably shouldn't. But I don't think it will be long before we're seeing containerd in an OCI runtime here on Windows. But that's just my opinion. I don't speak for Microsoft or anybody else, for that matter. Anyway, this is the engine today. Now let me run through the creation of a new container on Linux. Generally speaking, we use the Docker client to create containers. The command is docker container run, and we give it a bunch of parameters. Okay, well the client takes that command and it posts it as an API request to the containers/create endpoint in the daemon. But guess what? All this engine refactoring has left the daemon without any code to execute and run containers. Seriously, Docker no longer even knows how to create containers. All that logic's ripped out and implemented in containerd in the OCI. So to create the container, the daemon calls out to containerd over a gRPC API on a local Unix socket. And even though containerd has got container in its name, even it can't actually create a container. What? Yeah, that's right. All the logic to interface with the namespaces and stuff in the kernel is implemented by the OCI. So for Docker on Linux, that defaults to runc, though you can switch that out for pretty much any OCI‑compliant runtime. All right, well, things work like this. Your init process starts the daemon. The daemon starts containerd, which is a daemon process, so a long‑running process, and this is kind of the glue between the daemon here and runc below. Anyway, containerd starts a shim process for every container, and runc creates the container and then exits. So runc gets called for every new container, but it doesn't stick around. The shim does though, and it's the same for more. So see here how containerd effectively manages multiple runcs or shims, and that's pretty much the process. And you know what? Architecturally, it's great. I mean, it's modular and composable and reusable, all the buzzwords that we love. In fact, actually, in case that's all jargon to you, all we're saying with composable and reusable is that containerd and runc here are potentially swappable. Definitely runc. You can swap that out for pretty much any OCI‑compliant runtime. And they're both reusable as well, so both easily reused by players in the ecosystem. And like I was saying, it's all good. But you know what? All of this decoupling of the container here from the daemon and even containerd, it lets us do really cool stuff like restart the daemon in containerd and not affect running containers. And if you do Docker in production, oh my goodness, you will know what a huge deal this is. I mean, Docker's cranking out new versions of the engine like nobody's business. And upgrading them in the past, like when an upgrade would kill all of your running containers, let's just say it was a challenge. But now, we can restart these here, leave all of our containers running, and when they come back up, they just rediscover running containers and reconnect to the shim. It's a beautiful thing. Okay, so a few last things The daemon here still implements a bunch of stuff, but these days it's mostly higher‑level value‑add stuff. That core plumbing stuff is mostly broken out into containerd in the OCI layer. In fact, more is being broken out to containerd even as I record. It's things like Swarm orchestration, overlay networking, builds and stacks, cool stuff like that that's getting implemented in the daemon. Oh, yeah. Containerd is a Cloud Native Computing Foundation project. In fact, so is gRPC. And they're a great fit together, actually. In fact, keep your eye on gRPC. It is the future. What else did I want to say? Oh, yeah. So it's a one‑to‑one relationship here between containers and runc or the shim. For every container that you create, a new runc process fork it and then exits, leaving every container with its own shim process, connecting it back to containerd. Okay, so it's clearly a one‑to‑many relationship between containerd and shims. So you only ever have one containerd process running on a system, and it's a daemon process, long lived. But runc isn't. That just starts a container and then bows out. Now there's also a lightweight CLI for containerd, but it's not for general consumption. In fact, the whole point of containerd and runc are that they're driven by higher‑level tools. And you know what? I could probably talk all day about this stuff, and you're probably nodding off if you haven't already. So with that in mind, I know this has been long, but it's kind of been a Linux fest. So I'm going to do a quick 5 minutes on Windows, and then we'll do the recap.
-![DockerEngine-Internals](/images/uploads/docker-engine-internals.png)
+They prevent a resource-heavy container from monopolizing:
 
-Now let me run through the creation of a new container on Linux. Generally speaking, we use the Docker client to create containers. The command is docker container run, and we give it a bunch of parameters. Okay, well the client takes that command and it posts it as an API request to the containers/create endpoint in the daemon. But guess what? All this engine refactoring has left the daemon without any code to execute and run containers. Seriously, Docker no longer even knows how to create containers. All that logic's ripped out and implemented in containerd in the OCI. So to create the container, the daemon calls out to containerd over a gRPC API on a local Unix socket. And even though containerd has got container in its name, even it can't actually create a container. What? Yeah, that's right. All the logic to interface with the namespaces and stuff in the kernel is implemented by the OCI. So for Docker on Linux, that defaults to runc, though you can switch that out for pretty much any OCI‑compliant runtime. All right, well, things work like this. Your init process starts the daemon. The daemon starts containerd, which is a daemon process, so a long‑running process, and this is kind of the glue between the daemon here and runc below. Anyway, containerd starts a shim process for every container, and runc creates the container and then exits. So runc gets called for every new container, but it doesn't stick around. The shim does though, and it's the same for more. So see here how containerd effectively manages multiple runcs or shims, and that's pretty much the process. And you know what? Architecturally, it's great. I mean, it's modular and composable and reusable, all the buzzwords that we love. In fact, actually, in case that's all jargon to you, all we're saying with composable and reusable is that containerd and runc here are potentially swappable. Definitely runc. You can swap that out for pretty much any OCI‑compliant runtime. And they're both reusable as well, so both easily reused by players in the ecosystem. And like I was saying, it's all good. But you know what? All of this decoupling of the container here from the daemon and even containerd, it lets us do really cool stuff like restart the daemon in containerd and not affect running containers. And if you do Docker in production, oh my goodness, you will know what a huge deal this is. I mean, Docker's cranking out new versions of the engine like nobody's business. And upgrading them in the past, like when an upgrade would kill all of your running containers, let's just say it was a challenge. But now, we can restart these here, leave all of our containers running, and when they come back up, they just rediscover running containers and reconnect to the shim. It's a beautiful thing.
+- CPU
+- Memory
+- Disk I/O
 
-![Docker-Linux](/images/uploads/docker-linux-container-create.png)
+This makes multi-tenant and production container workloads more predictable.
 
-Now then, Hyper‑V containers. Okay, yes, it's true, we've actually got two different types of Windows container, native Windows containers and Hyper‑V containers, and both are for the native Win32 apps, though you can do Linux inside of a Hyper‑V container. But why two options? Well, native containers use namespaces for isolation, and down at the bottom, they all share the host's kernel, but sometimes that's not what you need. I mean, from a security perspective, maybe you don't think namespace isolation is all it's cracked up to be, or maybe you've got an app that needs a slightly different kernel, or a different patch set, or whatever, enter Hyper‑V containers. When you spin up a Hyper‑V container, Windows actually spins up a lightweight Hyper‑V VM in the background. Now, it is lightweight, so it's got less of a performance overhead than a full‑blown VM. But inside, you still get a full‑blown OS, so it's not using the host's kernel, a separate isolated kernel, and then you run your container on that. So, looking at the diagram, on the left side, we've got the host OS at the bottom. Well, look, it's at the bottom for the lot, really. But on the left side, the native containers are actually using it. They spin up directly on the host, leverage its kernel, and isolation is done with namespaces. On the right, we've got a VM. It's lightweight and all that jazz, remember, but inside, it's still running a totally isolated kernel, and it can be Windows or Linux inside, both work with Hyper‑V isolation. Anyway, the container runs on that, and obviously, we can have a load of these on each host, but it's always one container per VM. That's kind of the point. Cool and all, but doesn't that make life a bit complicated? Well, not really. You just developing containerized Windows app the same way that you always have. There's only one type of build, and then whether or not you go with native containers or Hyper‑V is just a deployment decision. If you want Hyper‑V, you give the docker run command, then ‑‑isolation=hyperv switch, and to run it natively, you leave that switch off, and that's it.
+{{< /accordion >}}
 
-![Docker-Windows](/images/uploads/windows-native-hyperv-containers.png)
+{{< accordion "Union file system: layered storage" >}}
+
+A union file system combines multiple read-only file systems or block devices into one view, then adds a writable top layer for container changes.
+
+Together, namespaces provide isolation, control groups impose limits, and a union file system provides a layered container filesystem.
+
+{{< /accordion >}}
+
+![Containers sharing a host kernel while remaining isolated](/images/uploads/docker-internals-2.png)
+
+{{% callout tip %}}
+The practical mental model is:
+
+**One shared kernel + isolated namespaces + enforced resource limits + layered storage**
+{{% /callout %}}
+
+## ⚙️ Docker Engine internals
+
+Docker Engine is a modular stack:
+
+```text
+Docker client
+  └── REST API
+      └── Docker daemon
+          └── containerd
+              └── OCI runtime (such as runc)
+                  └── Host kernel
+```
+
+{{< tabs name="Docker engine platforms" >}}
+{{% tab name="Linux" %}}
+
+On Linux, Docker Engine has used this general architecture since Docker 1.11, released in April 2016:
+
+- The **Docker daemon** exposes the REST API and implements higher-level Docker behavior.
+- **containerd** supervises container lifecycle operations such as start, stop, pause, and unpause.
+- **containerd** communicates over a local Unix socket using gRPC.
+- **runc** is the default OCI runtime and interfaces with namespaces and other kernel features.
+- An alternative OCI-compliant runtime can replace runc.
+
+containerd and runc are modular, reusable, and potentially swappable components. containerd is also a CNCF project, and gRPC is used by the ecosystem for communication.
+
+{{% /tab %}}
+
+{{% tab name="Windows" %}}
+
+Windows containers historically used a **compute services layer** instead of containerd and runc as the low-level implementation. Docker's public API and user experience remain the same:
+
+- Docker client
+- Docker daemon
+- Windows compute services
+- Windows kernel/container infrastructure
+
+The architecture differed because Docker and Microsoft reached container shipping milestones on separate timelines. Docker was modularizing around containerd and OCI, while Windows Server 2016 was approaching release. Docker could not wait for the Linux-oriented OCI work to mature before shipping Windows support.
+
+{{% /tab %}}
+{{< /tabs >}}
+
+![Docker Engine internals](/images/uploads/docker-engine-internals.png)
+
+## 🔁 Creating a container on Linux
+
+```text
+docker container run
+        │
+        ▼
+Docker client
+        │ POST /containers/create
+        ▼
+Docker daemon
+        │ gRPC over local Unix socket
+        ▼
+containerd
+        │ create and supervise container
+        ▼
+shim
+        │
+        ▼
+runc creates container and exits
+```
+
+1. The Docker client sends `docker container run` with the requested image and options.
+2. The client posts an API request to the daemon's `containers/create` endpoint.
+3. The daemon calls containerd over gRPC.
+4. containerd cannot itself implement every kernel-specific container operation, so it starts a shim and invokes runc or another OCI runtime.
+5. runc creates the container and exits.
+6. The **shim** remains for the lifetime of the container. It keeps container state and reconnects the container to containerd.
+
+{{% callout note %}}
+**Container-to-process relationships**
+
+- **1 runc process per container creation:** runc creates the container and then exits.
+- **1 shim process per container:** the shim maintains the runtime-side connection.
+- **1 long-lived containerd process per host:** containerd supervises multiple shims.
+- **Many containers per containerd:** containerd manages lifecycle and host resources across containers.
+{{% /callout %}}
+
+The separation lets containerd and the Docker daemon restart without stopping already-running containers. When they come back, they rediscover running containers and reconnect to their shims. This avoids downtime and makes engine upgrades much safer.
+
+![Linux container creation flow](/images/uploads/docker-linux-container-create.png)
+
+{{% callout tip %}}
+**Why this modularity matters**
+
+The Docker daemon is evolving toward higher-level features such as orchestration, overlay networking, builds, and stacks. Core container plumbing remains in containerd and the OCI runtime layer.
+{{% /callout %}}
+
+## 🪟 Windows container isolation
+
+Windows offers two container isolation modes:
+
+{{< tabs name="Windows container isolation" >}}
+{{% tab name="Process isolation" %}}
+
+Native Windows containers:
+
+- Run directly on the Windows host
+- Share the host kernel
+- Use namespaces for isolation
+- Have lower isolation and kernel separation
+- Provide the same application deployment model as process-isolated Linux containers
+
+{{% /tab %}}
+
+{{% tab name="Hyper-V isolation" %}}
+
+Hyper-V containers:
+
+- Start a lightweight Hyper-V virtual machine
+- Run the container inside a fully isolated guest kernel
+- Can use Windows or Linux inside the VM
+- Provide stronger isolation than namespace-only native containers
+- Use one container per lightweight VM
+- Have more overhead than native process-isolated containers
+
+Hyper-V isolation is useful when namespace isolation is insufficient, or the application requires a different kernel version or patch level.
+
+{{% /tab %}}
+{{< /tabs >}}
+
+Both modes use the same container build and the same Docker workflow. Isolation is selected at deployment time:
+
+```bash
+# Process-isolated Windows container
+docker run <image>
+
+# Hyper-V-isolated Windows container
+docker run --isolation=hyperv <image>
+```
+
+![Native and Hyper-V Windows containers](/images/uploads/windows-native-hyperv-containers.png)
+
+## ✅ Architecture recap
+
+- Docker's user-facing API and commands are consistent across platforms.
+- Containers share the host kernel and provide OS-level isolation.
+- **Namespaces** isolate system views.
+- **Control groups** set CPU, memory, and I/O limits.
+- **Union file systems** combine read-only layers with a writable container layer.
+- The Linux stack uses Docker client → daemon → containerd → OCI runtime.
+- **runc** creates the container and exits; the **shim** remains as the container supervision connection.
+- containerd supervises one or many containers and is a long-lived daemon.
+- Windows native containers share the host kernel, while Hyper-V containers run in a lightweight isolated VM.
