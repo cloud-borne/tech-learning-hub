@@ -407,44 +407,7 @@ CloudWatch ties Lambda, Glue, and SageMaker validation together.
 - **Automated alerting:** CloudWatch alarms fire when metrics exceed thresholds, so you act *before* FM performance suffers
 - **Cross-service orchestration:** Step Functions give end-to-end visibility, sophisticated error handling, and retry logic
 
-```mermaid
-graph LR
-    V["Validation"] --> M["CloudWatch metrics"]
-    M --> A["Alarms and anomaly detection"]
-    A --> R["Step Functions remediation"]
-    R --> V
-    A -. unresolved .-> H["Human via SNS"]
-```
-
-```python
-import boto3
-cloudwatch = boto3.client('cloudwatch')
-
-def publish_validation_metrics(validation_results: List[Dict[str, Any]]) -> None:
-    """
-    Publishes validation metrics to CloudWatch
-    """
-    total_records = len(validation_results)
-    passed_records = sum(1 for result in validation_results if result['passed'])
-    success_rate = (passed_records / total_records) * 100 if total_records > 0 else 0
-    cloudwatch.put_metric_data(
-        Namespace='DataValidation/FoundationModels',
-        MetricData=[
-            {
-                'MetricName': 'ValidationSuccessRate',
-                'Value': success_rate,
-                'Unit': 'Percent'
-            },
-            {
-                'MetricName': 'ProcessedRecords',
-                'Value': total_records,
-                'Unit': 'Count'
-            }
-        ]
-    )
-```
-
-Next, we look at monitoring in depth and what to do when it detects a problem.
+![Data Monitoring Loop](/images/uploads/dvp-monitoring-loop.svg)
 
 ###### 📈 CloudWatch metrics for data quality
 
@@ -481,6 +444,15 @@ A **composite** indicator combines several metrics into one status so you can pr
 # Composite health score
 PipelineHealthScore = (ValidationSuccessRate * 0.4 + (100 - ErrorRate) * 0.3 + PerformanceScore * 0.3)
 ```
+| Component | Healthy day | Bad day |
+|---|---|---|
+| **Validation success** | 96 → 0.4 × 96 = 38.4 | 70 → 0.4 × 70 = 28.0 |
+| **Error rate** | 2 → 0.3 × (100 − 2) = 29.4 | 15 → 0.3 × (100 − 15) = 25.5 |
+| **Performance score** | 80 → 0.3 × 80 = 24.0 | 60 → 0.3 × 60 = 18.0 |
+| **Health score** | **91.8** | **71.5** |
+
+You'd put a CloudWatch alarm on this composite, for example "alert if it drops below 85". The point is that a single indicator helps you **prioritize remediation**.
+
 {{% /tab %}}
 {{< /tabs >}}
 
@@ -631,24 +603,6 @@ Key bits: `ANOMALY_DETECTION_FUNCTION(m1, 2)` builds an expected-value **band** 
 
 {{< /accordion >}}
 
-###### Advanced monitoring techniques
-
-<div class="flashcard-container">
-
-{{< flashcard front="**Statistical process control**" >}}
-Monitor metrics and detect when a process drifts outside acceptable **control limits**. Use control charts and statistical tests to detect significant changes in data characteristics.
-{{< /flashcard >}}
-
-{{< flashcard front="**ML-based detection**" >}}
-Train models on **historical data** to spot complex patterns and early warning signs of quality degradation.
-{{< /flashcard >}}
-
-{{< flashcard front="**Correlation analysis**" >}}
-Watch correlations between metrics to find **systemic** issues. Strong correlations can point to a common root cause that needs coordinated remediation.
-{{< /flashcard >}}
-
-</div>
-
 ###### 🤖 Amazon Bedrock AgentCore for data quality
 
 Composable services that work with **any framework and any model**.
@@ -667,8 +621,6 @@ Step Functions + Amazon SNS + Lambda create an end-to-end automated response.
 2. **Event-driven responses:** monitoring detections automatically trigger remediation workflows
 3. **Configure notifications** (SNS)
 4. **Feedback loops:** update monitoring thresholds and remediation strategies based on how well automation worked
-
-![Remediation state machine](/images/uploads/dvp-remediation-state-machine.svg)
 
 {{< accordion "Example: automated data quality remediation state machine" >}}
 
@@ -753,6 +705,7 @@ Step Functions + Amazon SNS + Lambda create an end-to-end automated response.
   }
 }
 ```
+![Remediation state machine](/images/uploads/dvp-remediation-state-machine.svg)
 
 {{< /accordion >}}
 
@@ -1040,10 +993,14 @@ feedback_metrics = {
 | **Quality effectiveness** | Effectiveness of rules and gates via downstream outcomes and model performance impact | Correlate validation results with model performance to find which quality factors matter most |
 | **Operational reliability** | Error rates, recovery success, manual intervention requirements | Find common failure patterns, optimize error handling, reduce manual intervention |
 
-###### 🚚 Real-world example: logistics route optimization
+###### 🚚 Real-world implementation example
 
 {{% callout note %}}
-**Business context:** a global logistics company processes shipment tracking data (geospatial coordinates, addresses, package dimensions, delivery time-frames) for a **route optimization FM**. Requirements: validate **thousands of shipments per hour**, handle varied sources, detect issues early, keep **audit trails** for compliance.
+
+**Logistics route optimization:**
+
+- **Business context:** a global logistics company processes shipment tracking data (geospatial coordinates, addresses, package dimensions, delivery time-frames) for a **route optimization FM**. 
+- **Requirements:** validate **thousands of shipments per hour**, handle varied sources, detect issues early, keep **audit trails** for compliance.
 {{% /callout %}}
 
 **Architecture:** Glue Data Quality (structured validation) + custom Lambda (business logic) + Step Functions (orchestration) + CloudWatch (monitoring and alerting).
@@ -1124,7 +1081,7 @@ Main validation workflow structure (snippet; the three terminal states are refer
 - **Proactive monitoring:** CloudWatch alarms on validation success rate, processing latency, quality scores; auto-alert ops and trigger remediation when below thresholds
 - **Metrics framework:** technical performance *and* business impact metrics
 
-###### 🗄️ Enhanced Amazon S3 capabilities for pipelines
+###### 🗄️ Enhanced Amazon S3 capabilities for data pipelines
 
 | Capability | Why it matters for pipelines |
 |---|---|
