@@ -69,20 +69,22 @@ Comparing a query with every vector is exact but slow. **Approximate nearest nei
 
 ![HNSW search: long hops on the top layer, fine steps at the bottom](/images/uploads/vdb-hnsw.svg)
 
-| Parameter | When | Raise it to get | Cost |
-|---|---|---|---|
-| `m` (links per node) | Build | Better recall | More memory |
-| `ef_construction` | Build | Better graph quality | Slower indexing |
-| `ef_search` | Query | Better recall | Slower queries |
-{{% /tab %}}
-{{% tab name="IVF" %}}
-**Inverted File:** cluster vectors into buckets, then search only the nearest buckets. Lighter on memory than HNSW; probing more buckets raises recall and latency. Needs a training step.
-{{% /tab %}}
-{{% tab name="Others" %}}
-- **Flat:** exact brute force. Perfect recall, small datasets only.
-- **LSH:** hashes similar vectors into the same bucket.
-{{% /tab %}}
-{{< /tabs >}}
+There are three **dials on the HNSW index**, which you can picture as a **road map connecting your vectors**. Search means driving from town to town, always getting closer to your question.
+
+| Dial | On the road map | Example: turn it up |
+|---|---|---|
+| `m` | How many **roads** leave each town | 8 → 32 roads: more routes, so fewer dead ends, but a bigger map to keep in memory |
+| `ef_construction` | How carefully the **map maker** looks around before building roads | Compares 200 possible neighbours instead of 50: better roads, but the map takes longer to make |
+| `ef_search` | How many promising towns the **driver keeps on the shortlist** | Keeps 200 instead of 20: less likely to miss the best one, but the trip takes longer |
+
+**Recall** means how many of the truly closest matches you found. If the real top 10 exist and your search returns 9 of them, recall is 90%.
+
+So if results are missing good matches:
+
+1. **Raise `ef_search` first.** It's a query-time setting, so you don't rebuild the index.
+2. **Still poor?** Raise `m` or `ef_construction`, then **rebuild the index**.
+
+You won't see these dials in your Managed Knowledge Base lab, because AWS handles the index for you. You set them when you run the index yourself, for example in OpenSearch.
 
 {{< accordion "Example: OpenSearch k-NN index with HNSW" >}}
 
@@ -109,6 +111,16 @@ PUT /kb-docs
 }
 ```
 {{< /accordion >}}
+
+{{% /tab %}}
+{{% tab name="IVF" %}}
+**Inverted File:** cluster vectors into buckets, then search only the nearest buckets. Lighter on memory than HNSW; probing more buckets raises recall and latency. Needs a training step.
+{{% /tab %}}
+{{% tab name="Others" %}}
+- **Flat:** exact brute force. Perfect recall, small datasets only.
+- **LSH:** hashes similar vectors into the same bucket.
+{{% /tab %}}
+{{< /tabs >}}
 
 ###### Storage cost levers
 
@@ -254,19 +266,11 @@ Vectors find **similar** content. Metadata finds the **right** content.
 | Access control | Sensitivity, permissions |
 | Quality gating | Approval and validation status |
 
-###### Amazon S3 object metadata
-
-| | System-defined | User-defined |
-|---|---|---|
-| **Set by** | S3 (some, such as `Content-Type` and storage class, you can set) | You |
-| **Examples** | `Content-Length`, `Last-Modified`, `ETag` | `x-amz-meta-department` |
-| **Limit** | n/a | **2 KB** total per object |
-
 - Encode complex values as JSON strings; keep keys short and consistently named.
 - Large attribute sets belong in an external store (for example DynamoDB).
 
 {{% callout note %}}
-**Object tags** (used for ABAC, lifecycle and cost allocation) are not the same as object metadata. For Bedrock KB filtering with an S3 source, use a **sidecar file** next to each document: `policy.pdf.metadata.json`.
+**Object tags** (used for ABAC, lifecycle and cost allocation) are not the same as object metadata. For Bedrock KB filtering with an S3 source, use a **sidecar file** next to each document: `policy.pdf.metadata.json`. See "How To" guide [here]({{< ref "/post/iam/kb-metadata-filtering/index.md" >}})
 {{% /callout %}}
 
 ```json
@@ -350,50 +354,107 @@ graph LR
 
 ## ⚡Performance
 
-###### Sharding (OpenSearch)
-
-| Strategy | Split by | Benefit |
-|---|---|---|
-| **Domain** | Medical, legal, products | Per-domain tuning |
-| **Size / key** | Time, alphabet, hash | Predictable, balanced shards |
-| **Hybrid** | Domain with size limits | Both, with cross-domain routing |
-
-| Query routing | Picks shards using |
-|---|---|
-| **Metadata** | Content type, date range, geography |
-| **Semantic** | Domain classifier, embedding similarity, query history |
-| **Adaptive** | Live load, performance, failover |
-
-{{% callout note %}}
-In a single OpenSearch index, shards are assigned by a routing hash. "Domain sharding" is usually built as **separate indexes** or **custom routing keys**.
-{{% /callout %}}
-
-###### Multi-index design
-
-One query interface, one index per domain, each with its own embedding model (for example BioBERT for medical, FinBERT for finance), dimensions, metric and metadata schema.
-
-**Tune dimensions:** analyse the domain → choose a model → benchmark recall, latency and cost → deploy and monitor.
-
-###### Coarse-to-fine retrieval
-
+**The problem:** your knowledge base grew from 1,000 chunks to 50 million, and answers are slow or wrong.
+ 
+**The mental model:** think of a **huge hospital library** and remember four verbs.
+ 
 ```mermaid
 graph LR
-    A["1. Coarse filter<br/>metadata, clusters, routing"] --> B["2. ANN search<br/>large candidate set"]
-    B --> C["3. Fine ranking<br/>rescore, rerank, business rules, diversity"]
-    C --> D["4. Assemble<br/>content, metadata, citations"]
+    A["1. SPLIT<br/>the books into rooms"] --> B["2. POINT<br/>to the right room"] --> C["3. NARROW<br/>to the best pages"] --> D["4. CHECK<br/>speed and quality"]
 ```
+ 
+A doctor asks: **"What is the latest dose of drug X for children?"** Follow this one question through all four steps.
+ 
+###### 1. Split: don't keep everything in one room
+ 
+Do this **ahead of time**. There are two different ways to split.
+ 
+- **Separate indexes (different rooms):** drugs, research and patient records each get their own. Each can have its own embedding model (for example BioBERT for medical text, FinBERT for finance), dimensions, distance metric and metadata fields.
+- **Shards (shelves in one room):** one large index is cut into pieces that are searched in parallel.
+ 
+Ways to decide what goes where:
+ 
+- **By domain** (medical, legal, products) when each needs its own tuning.
+- **By size or key** (time, alphabet, hash) when you want evenly filled, predictable shards.
+- **Both** (domain first, then a size limit) when one domain grows much bigger than the rest.
+ 
+👉 **Apply it:** start with one index. Split when domains need different settings or the index gets too slow.
+ 
+{{% callout note %}}
+OpenSearch spreads documents across shards with a routing hash. To split **by domain**, you usually use separate indexes or custom routing keys.
+ 
+If indexes use different embedding models, embed the question once **per model**, and rerank before merging results. Their scores are not comparable.
+{{% /callout %}}
+ 
+###### 2. Point: the receptionist sends you to one room
+ 
+Splitting only helps if you **don't search every room**. The router can decide in three ways:
+ 
+- **Read the label (metadata):** "content type is drug guide, date is 2026".
+- **Understand the question (semantic):** "dose" and "drug" means the drug index. It can use a classifier, embedding similarity or past queries.
+- **Avoid the busy desk (adaptive):** pick a copy that is healthy and less loaded, or fail over to another.
+ 
+👉 **Apply it:** use metadata when the app already knows the category, and semantic routing when only the question tells you.
+ 
+###### 3. Narrow: skim many, read a few
+ 
+Reading every page closely is too slow, so narrow in stages.
+ 
+```text
+50,000,000 chunks
+   │  filter: drug guides, current, paediatric
+   ▼
+    20,000 chunks
+   │  ANN search: fast and approximate
+   ▼
+        50 candidates
+   │  rerank: slow and careful, plus business rules and variety
+   ▼
+         5 best  →  add metadata and citations  →  send to the model
+```
+ 
+The numbers are only an illustration.
+ 
+👉 **Apply it:** right document found but ranked too low? Add a **reranker**, or send it more candidates.
+ 
+###### 4. Check: is it still fast and right?
+ 
+**Fast**
+ 
+- **p95 = 200 ms** means 95 of 100 queries finish within 200 ms. Also watch **p50** (typical), **p99** (worst cases) and **queries per second**.
+ 
+**Right**
 
-###### Benchmark, scale, monitor
+- Say 4 chunks are truly relevant, you return 5, and 3 of them are relevant.
 
-| Area | Track or do |
-|---|---|
-| **Latency / throughput** | p50, p95, p99; queries per second |
-| **Accuracy** | recall@k, precision@k |
-| **Resources** | CPU, memory, I/O, vector cache, thread pools, error rate |
-| **Scale up** | Bigger instances: predictable, moderate growth |
-| **Scale out** | More nodes: large or spiky traffic |
-| **Auto scaling** | Policies on metrics, less manual work |
-
+    ```text
+    Truly relevant chunks:   R1  R2  R3  R4          → 4
+    You returned (k = 5):    R1  R2  R3  X1  X2      → 5
+    Found in both:           R1  R2  R3              → 3
+    ```
+- **recall@5 = 3 of 4 = 75%** (did you find what you should?)
+- **precision@5 = 3 of 5 = 60%** (is what you returned useful?)
+ 
+**Healthy:** watch CPU, memory, disk I/O, vector cache, thread pools and error rate.
+ 
+**Too slow or too full? Grow.**
+ 
+- **Scale up:** a stronger librarian (bigger instance). Good for steady, moderate growth.
+- **Scale out:** more librarians (more nodes). Good for large or spiky traffic.
+- **Auto scaling:** call them in automatically when the queue grows.
+ 
+###### Choosing dimensions
+ 
+Bigger vectors are like longer book summaries: more detail, but slower to read and costlier to store. Understand your content, pick a model, **test recall, latency and cost on your own data**, then deploy and monitor.
+ 
+###### Use it: diagnose the symptom
+ 
+- **"Every query searches everything"** → Split, then Point.
+- **"Right answer is found but buried"** → Narrow: rerank.
+- **"Medical and finance need different models"** → Split into separate indexes.
+- **"Traffic spikes at 9 am"** → Check: scale out, automatically.
+- **"Fast, but misses documents"** → Raise `ef_search`.
+ 
 ---
 
 ## 🔄 Keeping Vectors Fresh

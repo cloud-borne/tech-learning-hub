@@ -205,7 +205,7 @@ Choose a **customer-managed** vector store instead if you want to practise picki
 
   Change **both** labels.
 
-  1. In S3, open `leave.txt`, go to **Properties** -> **Tags** -> **Edit**, and set `classification` to `confidential`.
+  1. In S3, open `leave.txt`, go to **Properties** → **Tags** → **Edit**, and set `classification` to `confidential`.
   2. On your computer, change `leave.txt.metadata.json` to say `confidential`, then upload it again to `hr/`.
   3. **Before syncing**, run the employee filter in the KB test window. The leave chunk **still appears**: search has the old label.
   4. Choose **Sync** on the data source and wait for it to finish.
