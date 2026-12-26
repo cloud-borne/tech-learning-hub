@@ -41,7 +41,7 @@ graph LR
 
 ---
 
-## 🧱 Data Quality Foundations
+## 🌟 Data Quality
 
 ###### 🎯 Why input quality matters
 
@@ -149,7 +149,7 @@ Pick the tool by *what kind of validation you need*:
 | Tool | Best at | Style |
 |---|---|---|
 | **AWS Lambda** | Custom logic, complex scenarios, external service calls, **real-time streams** | Code, event-driven |
-| **AWS Glue Data Quality (DQDL)** | Rule-based validation **at scale**, structured *and* unstructured data | Declarative rules |
+| **AWS Glue Data Quality (DQDL)** | Rule-based validation **at scale** on tabular data (text is validated as a column) | Declarative rules |
 | **SageMaker Data Wrangler** | **Interactive** profiling, exploring, transforming | Visual / interactive |
 | **Amazon Nova (FM as judge)** | **Semantic** checks rules can't do: coherence, relevance, safety, nuanced business rules | Prompt + JSON verdict |
 | **CloudWatch** | Monitoring validation performance | Metrics, alarms, dashboards |
@@ -234,6 +234,7 @@ def validate_content(data: Dict[str, Any]) -> Dict[str, Any]:
         'issues': []
     }
     content = data.get('content', '')
+    validation_result['content_length'] = len(content)
     # Length validation (condition restored: the source text lost part of this line)
     if len(content) < 100 or len(content) > 10000:
         validation_result['issues'].append('Content length outside acceptable range')
@@ -254,7 +255,7 @@ def validate_content(data: Dict[str, Any]) -> Dict[str, Any]:
 
 ###### 📏 Rule-based validation with AWS Glue Data Quality (DQDL)
 
-AWS Glue Data Quality delivers enterprise-scale validation capabilities through its powerful Data Quality Definition Language (**DQDL**). This sophisticated framework enables precise rule creation for comprehensive validation across both structured and unstructured datasets—making it ideal for foundation model workflows requiring rigorous data governance.
+AWS Glue Data Quality delivers enterprise-scale validation capabilities through its powerful Data Quality Definition Language (**DQDL**). This sophisticated framework enables precise rule creation for comprehensive validation across tabular datasets, including ones that hold unstructured text in a column, making it ideal for foundation model workflows requiring rigorous data governance.
 
 ![DQDL Validation](/images/uploads/aws-dqdl-validation.png)
 
@@ -262,7 +263,7 @@ AWS Glue Data Quality delivers enterprise-scale validation capabilities through 
 {{% tab name="Text data" %}}
 When you validate `text data` for foundation models, you need to check for **completeness**, **format consistency**, and **content quality**. DQDL rules can verify text length, character encoding, and pattern matching.
 
-```sql
+```text
 Rules = [
     ColumnLength "content" between 100 and 10000,
     ColumnValues "content" matches "[\\p{L}\\p{N}\\p{P}\\p{Z}]+",
@@ -273,19 +274,59 @@ Rules = [
 {{% /tab %}}
 {{% tab name="Structured data" %}}
 For `structured` data that accompanies your text content, you can validate **schema compliance**, **data types**, and **referential integrity**. This approach helps you maintain metadata consistency across your foundation model training datasets.
-```sql
+```text
 Rules = [
-    ColumnDataType "timestamp" = "timestamp",
+    ColumnDataType "timestamp" = "TIMESTAMP",
     ColumnValues "category" in ["FAQ", "Documentation", "Article"],
     IsUnique "document_id",
-    ColumnNullCount "title" = 0
+    Completeness "title" = 1.0
 ]
 ```
+
+`ColumnDataType` checks that the values can be **cast** to the given type. It does not read the declared schema type.
+
+## Example 1: a string column that passes
+
+Table `orders`, where `quantity` is stored as a **string**:
+
+| order_id | quantity (declared: string) |
+|---|---|
+| 1001 | `"3"` |
+| 1002 | `"12"` |
+| 1003 | `"7"` |
+| 1004 | `"25"` |
+
+```text
+ColumnDataType "quantity" = "INTEGER"
+```
+
+- Every value (`"3"`, `"12"`, `"7"`, `"25"`) can be cast to an integer, so the rule **passes**.
+- The declared type is `string`, not integer, so a schema check would have failed.
+- A pass here tells you the string column is clean enough to cast to integer downstream. It says nothing about how the column is declared.
+
+## Example 2: the same kind of column, with dirty data
+
+Table `events`, where `event_time` is a **string**:
+
+| event_id | event_time (declared: string) | Castable to a timestamp? |
+|---|---|---|
+| 1 | `"2026-12-23 10:15:00"` | yes |
+| 2 | `"2026-12-23 11:02:45"` | yes |
+| 3 | `"12/23/2026 9:30 AM"` | probably not (non-ISO format) |
+| 4 | `"not a date"` | no |
+
+```text
+ColumnDataType "event_time" = "TIMESTAMP"
+```
+
+- Only 2 of 4 values (50%) cast, so the rule **fails**. Rows 3 and 4 are the culprits.
+- Row 3 is the interesting one. It is a real date, but in a different format than Spark's default cast expects. Whether it casts depends on the format, so test on your own data.
+
 {{% /tab %}}
 {{% tab name="Custom extensions" %}}
 You can extend DQDL with custom functions to address foundation model-specific requirements such as **token counting, language detection, content classification**.
 
-```sql
+```text
 Rules = [
     CustomSql "SELECT COUNT(*) FROM primary WHERE token_count(content) > 4000" = 0,
     CustomSql "SELECT COUNT(*) FROM primary WHERE detect_language(content) != 'en'" = 0,
@@ -295,6 +336,13 @@ Rules = [
 {{% /tab %}}
 {{< /tabs >}}
 
+**Quality score:** Glue summarizes rule results as the share of rules that passed. Compare it with an acceptance threshold you choose:
+
+```text
+QualityScore = (PassedRules / TotalRules) * 100
+AcceptanceThreshold = 85   # example
+```
+
 ###### 🔬 Interactive validation with SageMaker Data Wrangler
 
 With `SageMaker Data Wrangler`, you can profile and validate data **interactively** to complement automated validation workflows. You can use Data Wrangler to understand data characteristics, identify quality issues, and develop custom transformations for foundation model preprocessing.
@@ -303,7 +351,7 @@ With `SageMaker Data Wrangler`, you can profile and validate data **interactivel
 
 | Capability | What it does |
 |---|---|
-| **Data profiling** | SageMaker Data Wrangler automatically generates comprehensive data profiles that reveal statistical properties, missing values, and data distributions.You can identify outliers, duplicate content, and inconsistent formatting that might impact model performance. |
+| **Data profiling** | SageMaker Data Wrangler automatically generates comprehensive data profiles that reveal statistical properties, missing values, and data distributions. You can identify outliers, duplicate content, and inconsistent formatting that might impact model performance. |
 | **Statistical validation for distribution shifts** | Distribution shift detection is important for maintaining model performance over time. Data Wrangler provides statistical tests to compare new data against baseline distributions, helping you identify when data characteristics change significantly. This capability is particularly valuable for production systems where data characteristics might evolve over time. |
 | **Custom transformations** | Text normalization, content filtering, format standardization. Save as **reusable components** and plug into automated pipelines |
 | **Content structure analysis** | For unstructured content (articles, docs, FAQs): content patterns, section organization, information density |
@@ -320,7 +368,7 @@ Everything so far in this section is **deterministic**: it can say: "*the length
 
 1. **Rules first:** fast, cheap, deterministic. They reject obviously bad records before any model is called.
 2. **FM judge second:** the Lambda (or a Step Functions Bedrock task) sends the text plus a short rubric to a Nova model and asks for a **JSON verdict**, for example `{"safety": 0.93}`.
-3. **Verdict into the score:** the FM result is one more input to the composite quality score and the quality gate (section 4.4).
+3. **Verdict into the score:** the FM result is one more input to the composite quality score and the quality gate.
 4. **Escalate only when unsure:** Nova 2 Lite screens the volume; Nova 2 Pro re-checks the uncertain or marginal records.
 
 ###### Amazon Nova models for validation workflows
@@ -485,7 +533,7 @@ def publish_data_quality_metrics(
     passed_records = sum(1 for result in validation_results if result.get('passed', False))
     success_rate = (passed_records / total_records) * 100 if total_records > 0 else 0
     # Calculate content metrics
-    content_lengths = [len(result.get('content', '')) for result in validation_results]
+    content_lengths = [result.get('content_length', 0) for result in validation_results]
     avg_content_length = sum(content_lengths) / len(content_lengths) if content_lengths else 0
     # Publish metrics
     metric_data = [
@@ -559,12 +607,14 @@ def setup_anomaly_detection(metric_name: str, namespace: str) -> None:
     Configures CloudWatch anomaly detection for a specific metric
     """
     cloudwatch.put_anomaly_detector(
-        Namespace=namespace,
-        MetricName=metric_name,
-        Dimensions=[
-            {'Name': 'Pipeline', 'Value': 'FoundationModelValidation'}
-        ],
-        Stat='Average'
+        SingleMetricAnomalyDetector={
+            'Namespace': namespace,
+            'MetricName': metric_name,
+            'Dimensions': [
+                {'Name': 'Pipeline', 'Value': 'FoundationModelValidation'}
+            ],
+            'Stat': 'Average'
+        }
     )
     # Create alarm for anomaly detection
     cloudwatch.put_metric_alarm(
@@ -588,7 +638,7 @@ def setup_anomaly_detection(metric_name: str, namespace: str) -> None:
             },
             {
                 'Id': 'ad1',
-                'Expression': 'ANOMALY_DETECTION_FUNCTION(m1, 2)'
+                'Expression': 'ANOMALY_DETECTION_BAND(m1, 2)'
             }
         ],
         ThresholdMetricId='ad1',
@@ -599,7 +649,7 @@ def setup_anomaly_detection(metric_name: str, namespace: str) -> None:
     )
 ```
 
-Key bits: `ANOMALY_DETECTION_FUNCTION(m1, 2)` builds an expected-value **band** around metric `m1` (the `2` is the band width in standard deviations). The alarm fires when the metric goes *below the lower or above the upper* threshold for 2 evaluation periods, then notifies an SNS topic.
+Key bits: `ANOMALY_DETECTION_BAND(m1, 2)` builds an expected-value **band** around metric `m1` (the `2` is the band width in standard deviations). The alarm fires when the metric goes *below the lower or above the upper* threshold for 2 evaluation periods, then notifies an SNS topic.
 
 {{< /accordion >}}
 
@@ -694,7 +744,12 @@ Step Functions + Amazon SNS + Lambda create an end-to-end automated response.
     },
     "EscalateToHuman": {
       "Type": "Task",
-      "Resource": "arn:aws:sns:region:account:human-intervention-required",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "arn:aws:sns:region:account:human-intervention-required",
+        "Message.$": "States.JsonToString($)"
+      },
+      "ResultPath": "$.escalation",
       "Next": "UpdateMetrics"
     },
     "UpdateMetrics": {
@@ -752,7 +807,7 @@ Individual validators can each work well and still fail at scale. Integration ma
 
 {{< accordion "Example: foundation model data validation state machine" >}}
 
-Glue schema validation, then a quality gate, then **parallel** content and safety validators, aggregation, a final gate at **score 85+**, then publish to S3 or notify via SNS.
+Glue schema validation, then a quality gate, then **parallel** content and safety validators, aggregation, a final gate at **score 85+**, then publish to S3 or notify via SNS. The S3 write uses an AWS SDK integration (`arn:aws:states:::aws-sdk:s3:putObject`), so add the S3 permissions to the state machine role yourself.
 
 ![Validation state machine](/images/uploads/dvp-validation-state-machine.svg)
 
@@ -846,7 +901,7 @@ Glue schema validation, then a quality gate, then **parallel** content and safet
     },
     "PublishValidData": {
       "Type": "Task",
-      "Resource": "arn:aws:states:::s3:putObject",
+      "Resource": "arn:aws:states:::aws-sdk:s3:putObject",
       "Parameters": {
         "Bucket": "validated-foundation-model-data",
         "Key.$": "$.outputKey",
@@ -1117,7 +1172,6 @@ A Bedrock request has four parts: **model identifier** (which FM), **request bod
 | `temperature` | 0.0 to 1.0 | Randomness | `{"temperature": 0.7}` |
 | `top_p` (optional) | 0.0 to 1.0 | Nucleus sampling | `{"top_p": 0.9}` |
 | `stop_sequences` (optional) | array of strings | Halt generation | `{"stop_sequences": ["\n\n", "END"]}` |
-| `stream` (optional) | boolean | Stream the response | `{"stream": false}` |
 
 Required request headers:
 
@@ -1213,14 +1267,15 @@ Own parameter naming conventions:
 ```
 {{% /tab %}}
 {{% tab name="Amazon Nova" %}}
-Messages-based like Claude, but with an `inferenceConfig` block:
+Messages-based like Claude, but with an `inferenceConfig` block. `content` is an **array of blocks** (`[{"text": ...}]`), not a plain string. The `InvokeModel` body also carries `schemaVersion` (`messages-v1`); the Converse API takes the same fields without it, so check the schema page for your Nova version:
 
 ```json
 {
+  "schemaVersion": "messages-v1",
   "messages": [
     {
       "role": "user",
-      "content": "Validate the following data and identify any quality issues"
+      "content": [{"text": "Validate the following data and identify any quality issues"}]
     }
   ],
   "inferenceConfig": {
@@ -1235,6 +1290,7 @@ Nova supports **system messages** to set validation context and behavior guideli
 
 ```json
 {
+  "schemaVersion": "messages-v1",
   "system": [
     {
       "text": "You are a data validation assistant. Analyze input data for quality issues including completeness, accuracy, and format consistency."
@@ -1243,7 +1299,7 @@ Nova supports **system messages** to set validation context and behavior guideli
   "messages": [
     {
       "role": "user",
-      "content": "Validate: [data to validate]"
+      "content": [{"text": "Validate: [data to validate]"}]
     }
   ],
   "inferenceConfig": {
@@ -1256,6 +1312,11 @@ Nova supports **system messages** to set validation context and behavior guideli
 **Tuning per Nova model:** *Nova 2 Pro* (complex validation) use higher token limits for detailed analysis. *Nova 2 Lite* (high volume) lower token limits and batch processing for throughput. *Nova 2 Sonic* (real-time) streaming responses and optimized prompt structures to minimize latency.
 {{% /tab %}}
 {{< /tabs >}}
+
+{{% callout warning %}}
+- Some newer Claude models accept **either `temperature` or `top_p`, not both**. The examples set both to show the field names, so check your model's page
+- Model IDs and families in these examples (Claude 3 Sonnet, Titan, Jurassic) come from the tutorial. Older versions may be legacy or retired, so look up current IDs in the Bedrock console
+{{% /callout %}}
 
 ###### Advanced JSON configuration
 
@@ -1327,6 +1388,8 @@ For multimodal models, `content` becomes an **array** of typed blocks:
 ```
 {{% /tab %}}
 {{% tab name="Streaming" %}}
+Streaming is **not a field in the request body**. The body is the same one you would send for a normal call, with no `stream` field:
+
 ```json
 {
   "anthropic_version": "bedrock-2023-05-31",
@@ -1336,9 +1399,21 @@ For multimodal models, `content` becomes an **array** of typed blocks:
       "role": "user",
       "content": "Write a detailed explanation of AWS Lambda"
     }
-  ],
-  "stream": true
+  ]
 }
+```
+
+What makes it stream is the API you send it to: `InvokeModelWithResponseStream` (or `ConverseStream`). Then read the events as they arrive:
+
+```python
+response = client.invoke_model_with_response_stream(
+    modelId=MODEL_ID,
+    body=json.dumps(request_body)  # request_body = the JSON above, as a Python dict
+)
+for event in response["body"]:
+    chunk = json.loads(event["chunk"]["bytes"])
+    if chunk.get("type") == "content_block_delta":
+        print(chunk["delta"].get("text", ""), end="")
 ```
 {{% /tab %}}
 {{< /tabs >}}
@@ -1354,12 +1429,16 @@ Common JSON errors: **missing required fields, wrong data types, invalid paramet
 | **Type validation** | Numeric parameters are numbers, **not strings** |
 | **Range validation** | Parameters within acceptable ranges |
 
-| HTTP code | Meaning |
-|---|---|
-| **400 Bad Request** | Invalid JSON structure or missing required fields |
-| **413 Payload Too Large** | Request exceeds size limits |
-| **429 Too Many Requests** | Rate limiting triggered |
-| **500 Internal Server Error** | Service-side processing issue |
+| HTTP code | Exception | Meaning |
+|---|---|---|
+| **400** | `ValidationException` | Input fails constraints: invalid JSON, missing fields, bad values, oversized input |
+| **403** | `AccessDeniedException` | Missing permissions |
+| **408** | `ModelTimeoutException` | Model took too long to process |
+| **424** | `ModelErrorException` | Error while the model processed the request |
+| **429** | `ThrottlingException` | Rate or quota limit exceeded |
+| **500 / 503** | `InternalServerException` / `ServiceUnavailableException` | Service-side or temporary failure |
+
+Retry with backoff on **429, 408, 500, 503** (transient). Don't retry a **400**: fix the request.
 
 **Debugging techniques:** log complete request and response payloads, use Postman or curl for validation, implement retry with exponential backoff, monitor CloudWatch logs for detailed errors.
 
@@ -1791,7 +1870,7 @@ graph LR
 ```
 
 {{% callout note %}}
-**Starting from files, not text?** (PDFs, scans, images, audio, video) Run **Amazon Bedrock Data Automation** first to turn them into structured output, then continue with the text techniques below. See section 7.2.
+**Starting from files, not text?** (PDFs, scans, images, audio, video) Run **Amazon Bedrock Data Automation** first to turn them into structured output, then continue with the text techniques below.
 {{% /callout %}}
 
 ###### 🪄 Text reformatting with Amazon Bedrock
@@ -1932,28 +2011,27 @@ Ask for entity type and a 0 to 1 confidence score, as JSON:
 import boto3
 import json
 
-def extract_entities_with_bedrock(text):
-    bedrock_runtime = boto3.client('bedrock-runtime')
+bedrock_runtime = boto3.client('bedrock-runtime')
+ENTITY_MODEL_ID = "<model-id>"  # any Converse-capable text model; look up the ID in the Bedrock console
+
+def extract_entities_with_bedrock(text, extra_instructions=""):
     prompt = f"""Extract entities from the following text and provide confidence scores.
-    For each entity, identify its type and provide a confidence score between 0 and 1.
-    Return the results in JSON format with the following structure:
-    {{
-        "entities": [
-            {{"text": "entity text", "type": "entity type", "confidence": score}}
-        ]
-    }}
-    Text: {text}
-    """
-    response = bedrock_runtime.invoke_model(
-        modelId='anthropic.claude-v2',
-        body=json.dumps({
-            "prompt": prompt,
-            "max_tokens_to_sample": 1000,
-            "temperature": 0.2
-        })
+For each entity, identify its type and provide a confidence score between 0 and 1.
+{extra_instructions}
+Return only JSON with this structure:
+{{
+    "entities": [
+        {{"text": "entity text", "type": "entity type", "confidence": score}}
+    ]
+}}
+Text: {text}"""
+    response = bedrock_runtime.converse(
+        modelId=ENTITY_MODEL_ID,
+        messages=[{"role": "user", "content": [{"text": prompt}]}],
+        inferenceConfig={"maxTokens": 1000, "temperature": 0.2}
     )
-    response_body = json.loads(response['body'].read())
-    return json.loads(response_body['completion'])
+    reply = response["output"]["message"]["content"][0]["text"]
+    return json.loads(reply)["entities"]
 ```
 
 Low `temperature` (0.2) keeps extraction deterministic.
@@ -1986,16 +2064,12 @@ def hybrid_entity_extraction(text):
     # Step 1: Extract entities with Amazon Comprehend
     comprehend_entities = extract_entities_with_confidence(text)
     # Step 2: Use these entities to enhance an Amazon Bedrock prompt
-    enhanced_prompt = f"""
-    I've identified these entities in the text:
-    {format_entities(comprehend_entities)}
-    Please identify any additional entities I might have missed,
-    especially industry-specific or technical terms.
-    Format your response as JSON.
-    Original text: {text}
-    """
+    extra_instructions = f"""I've identified these entities in the text:
+{format_entities(comprehend_entities)}
+Please identify any additional entities I might have missed,
+especially industry-specific or technical terms."""
     # Step 3: Get additional entities from Amazon Bedrock
-    bedrock_entities = extract_entities_with_bedrock(enhanced_prompt)
+    bedrock_entities = extract_entities_with_bedrock(text, extra_instructions)
     # Step 4: Combine and deduplicate entities
     all_entities = merge_entity_lists(comprehend_entities, bedrock_entities)
     return all_entities
@@ -2078,7 +2152,8 @@ def invoke_with_preprocessing(text, model_endpoint):
         Payload=json.dumps({'text': text})
     )
     normalized_data = json.loads(preprocessing_response['Payload'].read())
-    normalized_text = normalized_data['body']['normalized_text']
+    body = json.loads(normalized_data['body'])  # the Lambda returns body as a JSON string
+    normalized_text = body['normalized_text']
     # Send normalized text to foundation model
     model_response = invoke_foundation_model(normalized_text, model_endpoint)
     return model_response
@@ -2298,16 +2373,18 @@ Source audio quality and characteristics significantly impact transcription accu
 The full flow is drawn in the [Overview](#-overview) picture above: validate, gate, enhance, format, then monitor and remediate.
 
 {{% callout warning %}}
-**Gotchas in the original tutorial code.** Worth knowing so you don't memorize a bug:
+**Tutorial code corrected in this sheet.** The original tutorial had these errors, so don't memorize them:
 
-- **Corrupted lines restored** in this sheet: the Lambda length check (`len(content) < 100 or len(content) > 10000`), the HTML-stripping regex (`<[^>]+>`), the Llama `<<SYS>>` markers, and the indentation of the metrics code
-- **`truncate_conversation`** scrambles message order (see the fixed version in section 5.3)
-- **`invoke_with_preprocessing`** reads `['body']['normalized_text']`, but the normalization Lambda returns `body` as a JSON **string** (`json.dumps`), so you need `json.loads(normalized_data['body'])` first
-- **`EscalateToHuman`** (remediation state machine) sets `Resource` to an SNS topic ARN. A Task state needs the service integration `arn:aws:states:::sns:publish` with `Parameters.TopicArn`, as the validation pipeline example does
-- **`extract_entities_with_bedrock`** uses the legacy **Text Completions** shape (`prompt`, `max_tokens_to_sample`, `completion`) on Claude v2, unlike the **Messages** format used elsewhere. Newer Claude models need the Messages format
-- **DQDL custom functions** (`token_count`, `detect_language`, `content_safety_score`) are illustrative, not built-in; you would have to provide them
-- **`publish_data_quality_metrics`** reads `result.get('content')` but the validation results don't carry `content`, so the average length would be 0 unless you add it
-- **Duplicated snippets** in the source (multimodal step 2, standardization step 3) repeat content found elsewhere and were folded in here
+- **Corrupted lines restored:** the Lambda length check, the HTML-stripping regex (`<[^>]+>`), the Llama `<<SYS>>` markers, indentation
+- **Wrong names or formats:** `ANOMALY_DETECTION_FUNCTION` (it is `ANOMALY_DETECTION_BAND`), `arn:aws:states:::s3:putObject` (an SDK Task uses `aws-sdk:s3:putObject`), an SNS topic ARN as a Task `Resource` (use `arn:aws:states:::sns:publish`), `ColumnNullCount` (not a DQDL rule), Nova `content` as a plain string (it is an array of blocks)
+- **Wrong API shape:** a `stream` field in the Claude body (streaming is a separate API), Text Completions for entity extraction (now Converse), a `413` Bedrock error (documented codes are 400, 403, 408, 424, 429, 500, 503)
+- **Logic bugs:** `truncate_conversation` scrambled order, `invoke_with_preprocessing` didn't parse the Lambda `body` string, the metrics code read a `content` field the results never carried
+
+**Still true of the original examples:**
+
+- **DQDL custom functions** (`token_count`, `detect_language`, `content_safety_score`) are illustrative, not built-in
+- **Undefined helpers:** `count_tokens`, `format_entities`, `merge_entity_lists`, `extract_data_from_record`, `validate_text_format`, `invoke_foundation_model`
+- **Duplicated snippets** in the source (multimodal step 2, standardization step 3) were folded in here
 - The **logistics** state machine is a snippet: `PublishToFoundationModel`, `EnhancedValidation`, and `RejectData` aren't defined
 {{% /callout %}}
 
@@ -2362,7 +2439,7 @@ Implements quality gates and conditional routing (proceed, extra processing, or 
 
 <details>
 <summary>Which HTTP errors for Bedrock requests?</summary>
-400 invalid JSON or missing fields, 413 payload too large, 429 rate limited, 500 service-side error.
+400 ValidationException (bad or oversized input, don't retry), 429 ThrottlingException, 408 timeout, 500/503 service-side (retry the transient ones with backoff).
 </details>
 
 <details>
@@ -2413,11 +2490,4 @@ Native embedding storage and similarity search (semantic duplicate detection, cl
 <details>
 <summary>What is Bedrock Data Automation and where does it fit?</summary>
 A managed Bedrock capability that turns unstructured files (documents, images, audio, video) into structured output (standard output or custom blueprints). Use it at the front of the pipeline for file inputs, then validate its fields. It can also parse content for Knowledge Bases.
-</details>
-
-<details>
-<summary>Practice exercise</summary>
-
-Build the **FM data validation state machine** from section 4.2 for your own dataset: a Glue schema job, a parallel content and safety check, a quality gate at 85, then publish to S3 or notify via SNS. Add a CloudWatch alarm on `ValidationSuccessRate` and compare a fixed threshold with an anomaly-detection alarm.
-
 </details>
