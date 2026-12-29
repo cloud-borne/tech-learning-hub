@@ -1,0 +1,30 @@
+{{- define "main" -}}
+
+{{ if .Params.toc }}
+<div class="container-fluid docs">
+  <div class="row flex-xl-nowrap">
+    <div class="d-none d-xl-block col-xl-2 docs-toc">
+      {{ .TableOfContents }}
+      {{ partial "blox-core/functions/get_hook" (dict "hook" "toc-end" "context" .) }}
+    </div>
+    <main class="col-12 col-md-0 col-xl-10 py-md-3 pl-md-5 docs-content" role="main">
+{{ end }}
+
+<article class="article article-project">
+  {{ partial "page_header.html" . }}
+
+  <div class="article-container">
+    <div class="article-style">
+      {{ .Content }}
+    </div>
+
+    {{ partial "page_footer" . }}
+  </div>
+</article>
+
+{{ if .Params.toc }}
+    </main>
+  </div>
+</div>
+{{ end }}
+{{- end -}}
