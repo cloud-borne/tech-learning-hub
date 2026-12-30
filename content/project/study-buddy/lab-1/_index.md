@@ -24,13 +24,13 @@ We have a project, a clean copy of our notes and a test set. No search yet. This
 
 ---
 
-## 🔢 Lab 1: Search by meaning, by hand
+## 🔢 Lab 1: Search by meaning, by hand 🖖
 
-**Goal:** see with our own eyes what an embedding is, how similarity works, what changes with dimensions, and why the "same model and dimension" rules exist. No chunking, no knowledge base: just eight sentences.
+**Goal:** See👀 for ourselves what an embedding is, how similarity works, what changes with dimensions, and why the "same model and dimension" rules exist. No chunking, no knowledge bases yet; just eight sentences.
 
 **Time:** about 60 minutes. **Cost:** a few cents at most.
 
-**Why this matters for Study Buddy:** we will rely on "find the right paragraph even when we don't remember the words". Before building on it, we should know when it works, when it does not, and why.
+**Why this matters for Study Buddy:** We will rely on "find the right paragraph even when we don't remember the words". Before building on it, we should know when it works, when it does not, and why.
 
 ###### 1.1 The math helper
 
@@ -69,7 +69,7 @@ Here are the eight sentences the lab uses:
 | 6 | Trainium is an AWS chip for training models. |
 | 7 | My cat sleeps on the sofa all afternoon. |
 
-**Before running anything, we write in our journal:**
+**Before running anything** - Let's think🤔
 
 1. Which sentence is the nearest neighbor of sentence 0? Of sentence 3?
 2. Which sentence will be the *least* similar to all the others?
@@ -177,7 +177,6 @@ npm run lab1
 
 - [ ] We can explain, in two sentences, why sentence 1 is close to sentence 0 although they share almost no words
 - [ ] We saw the `Dimension mismatch` error and can say where a real index raises it
-- [ ] Journal entry: our predictions vs the results (where were we wrong?)
 
 {{< accordion "Think about it: the dimension rule vs the model rule" >}}
 **Dimension rule:** vectors of different lengths cannot be compared. The system stops us with an error, so it is a *loud* failure.
