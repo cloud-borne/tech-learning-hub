@@ -14,7 +14,7 @@ build:
 
 ## 🧭 Where we are
 
-We can compare texts by meaning. Now we build the whole RAG pipeline ourselves: chunk, embed, store, retrieve, generate. No managed services, so nothing is hidden.
+We can compare texts by meaning. Now we will build the whole RAG pipeline ourselves: chunk, embed, store, retrieve, generate. No managed services, so nothing is hidden.
 
 ---
 
@@ -27,7 +27,7 @@ We can compare texts by meaning. Now we build the whole RAG pipeline ourselves: 
 
 ## 🏗️ Lab 2: Study Buddy v1, RAG from scratch
 
-**Goal:** a command-line assistant that answers from our cheatsheets with citations and refuses what the notes do not cover. We build **every stage ourselves** so that the managed service in Lab 3 will not feel like magic.
+**Goal:** a command-line assistant that answers from our cheatsheets with citations and refuses what the notes do not cover. We build **every stage ourselves** so that the managed service in Lab 3 will not feel like magic🪄.
 
 **Time:** about 2 hours. **Cost:** cents.
 
@@ -189,7 +189,7 @@ Counts will differ slightly. A max far above 2,000 characters in `heading` means
 
 ###### 2.2 Setup: create an empty index
 
-This is the **setup** step from the cheatsheet. The index file records which **model** and **dimension** it was built for. It is empty, and nothing has been embedded yet.
+The index file records which **model** and **dimension** it was built for. It is empty, and nothing has been embedded yet.
 
 `src/lib/store.ts`:
 
@@ -346,9 +346,45 @@ npm run ask -- "What is the capital of Australia?"
 
 **Check, for each answer:**
 
-- [ ] Is the answer correct **according to our notes**?
-- [ ] Do the cited `[1]`, `[2]` match the sources listed below it?
-- [ ] For the last question, does it say "I don't know based on my notes"?
+The pipeline worked end to end for me, but I got three "I don't know" answers meaning **three different things**.
+
+| Question | Top score | My reading |
+|---|---|---|
+| Capital of Australia | 0.105 | ✅ Correct refusal. Nothing relevant exists |
+| Wrong vector size | 0.384 | Right section found, but the model says the *consequence* isn't stated. Possibly too strict |
+| Less random answers | 0.294 | ❌ Likely a **retrieval miss**. `prompts.md` has a Temperature section, and nothing from it appears |
+
+- The "Sources" list only shows what was retrieved, even when the answer doesn't use it.
+- For the second question, let's find out **where the right chunk ranked** before changing anything. Save this as `src/rank.ts`:
+
+```ts
+import { retrieve } from "./lib/rag.js";
+
+const [question, word] = process.argv.slice(2);
+const all = await retrieve("heading", question, 10_000); // every chunk, ranked
+
+all.forEach((h, i) => {
+  const label = `${h.chunk.source} > ${h.chunk.section}`;
+  if (i < 5 || label.toLowerCase().includes(word.toLowerCase())) {
+    console.log(i + 1, h.score.toFixed(3), label);
+  }
+});
+```
+
+```bash
+npx tsx src/rank.ts "How can I make the model's answers less random?" temperature
+```
+
+My response: 
+
+```text
+  1 0.294 generativeai.md > 🧩 Customize a Foundation Model
+  2 0.291 finetuning.md > (intro)
+  3 0.286 rag.md > (intro)
+  4 0.284 finetuning.md > 2. Types of customization
+  5 0.275 finetuning.md > 2. Types of customization
+  15 0.233 prompts.md > 🌡️ Temperature
+```
 
 ###### 2.5 Evaluate: stop guessing, measure
 
