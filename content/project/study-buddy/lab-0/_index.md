@@ -399,13 +399,13 @@ console.table(bySource);
 3. Create `data/out-of-scope.json`: questions our notes **cannot** answer. A good system must refuse them.
 
 ```json
-{
+[
   "What is the capital of Australia?",
   "How do I configure a Kubernetes ingress controller?",
   "Who won the 2018 football World Cup?",
   "What is the boiling point of ethanol?",
   "How do I bake sourdough bread?"
-}
+]
 ```
 
 ```bash
