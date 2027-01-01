@@ -84,7 +84,7 @@ So if results are missing good matches:
 1. **Raise `ef_search` first.** It's a query-time setting, so you don't rebuild the index.
 2. **Still poor?** Raise `m` or `ef_construction`, then **rebuild the index**.
 
-You won't see these dials in your Managed Knowledge Base lab, because AWS handles the index for you. You set them when you run the index yourself, for example in OpenSearch.
+You won't see these dials in a AWS Managed Knowledge Base, because AWS handles the index for you. You set them when you run the index yourself, for example in OpenSearch.
 
 {{< accordion "Example: OpenSearch k-NN index with HNSW" >}}
 
