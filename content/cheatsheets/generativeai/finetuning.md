@@ -692,11 +692,6 @@ If a better prompt gives the same result, fine-tuning adds cost and maintenance 
 </details>
  
 <details>
-<summary>What do you need to run a customized Bedrock model?</summary>
-Provisioned Throughput.
-</details>
- 
-<details>
 <summary>How is Bedrock fine-tuning training charged?</summary>
 By tokens in the training data multiplied by epochs, plus monthly storage per custom model.
 </details>

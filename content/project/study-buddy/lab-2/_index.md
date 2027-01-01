@@ -386,6 +386,54 @@ My response:
   15 0.233 prompts.md > 🌡️ Temperature
 ```
 
+The problem was **vocabulary**: our question said "less random", but the text section didn't.
+What I did - added a plain sentence such as "Lower the temperature to make answers less random" to that section of our corpus copy in `prompt.md`, re-ingest, and run rank.ts again.
+
+```bash
+npm run ingest -- heading
+npx tsx src/rank.ts "How can I make the model's answers less random?" temperature
+```
+
+Now I got this:
+
+```text
+1 0.302 prompts.md > 🌡️ Temperature
+2 0.294 generativeai.md > 🧩 Customize a Foundation Model
+3 0.291 finetuning.md > (intro)
+4 0.286 rag.md > (intro)
+5 0.284 finetuning.md > 2. Types of customization
+```
+
+When I reran the ask I got a *grounded* answer back:
+
+```text
+npm run ask -- "How can I make the model's answers less random?"
+
+study-buddy@1.0.0 ask
+tsx src/ask.ts How can I make the model's answers less random?
+
+To make the model's answers less random, you can lower the temperature setting. According to the context, lowering the temperature makes the answers more deterministic and focused [1]. Here’s how you can adjust it:
+
+Setting 0: Always pick the top token (greedy), which is deterministic.
+Setting 0.1 – 0.3: Very focused and precise.
+
+Lowering the temperature to these ranges will make the model's responses less random and more focused on the most likely next token.
+
+Source: [1]
+
+Sources:
+[1] prompts.md > 🌡️ Temperature  (score 0.302)
+[2] generativeai.md > 🧩 Customize a Foundation Model  (score 0.294)
+[3] finetuning.md > (intro)  (score 0.291)
+[4] rag.md > (intro)  (score 0.286)
+[5] finetuning.md > 2. Types of customization  (score 0.284)
+```
+
+We did a full <u>debugging</u> loop:
+
+```text
+bad answer ─► check retrieval ─► rank 15 ─► fix the content ─► re-ingest ─► rank 1 ─► good answer
+```
 ###### 2.5 Evaluate: stop guessing, measure
 
 Looking at three answers is not evidence. We have a test set. `src/lib/score.ts` implements a **deliberately crude** retrieval check: what share of the reference answer's key terms appears in the retrieved chunks?
@@ -451,6 +499,13 @@ npm run eval -- heading 5 generate
 ```
 
 The first run checks **retrieval only**, which is cheap: one embedding per question. The second also asks the 5 out-of-scope questions and checks that the assistant refuses them.
+
+```text
+ask:   your question ──────────────► embed ► search index ► model ► answer
+
+eval:  golden question ────────────► embed ► search index ► retrieved chunks
+       golden answer ──────────────────────────────────────► compared with them
+```
 
 {{% callout warning %}}
 **Know the limits of this metric.** It only checks whether the *words* of the reference answer appear in the retrieved text. A correct retrieval can score low when the reference answer is phrased differently, and a wrong chunk can score high by luck. Use it to **compare runs against each other**, never as an absolute grade. Lab 7 replaces it with an LLM judge, and Lab 12 with Bedrock's RAG evaluation (context relevance, coverage, faithfulness).

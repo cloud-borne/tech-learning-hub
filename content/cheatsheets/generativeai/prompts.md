@@ -155,11 +155,11 @@ graph LR
  
 ## 🌡️ Temperature
  
-**Reshapes the distribution *before* sampling.** Controls how sharp or flat it is.
+**Reshapes the distribution *before* sampling.** Controls how sharp or flat it is. Lower the temperature to make answers less random.
  
 | Setting | Effect | Feels like |
 |---|---|---|
-| `0` | Always pick the top token (greedy) | 🧊 Deterministic |
+| `0` | Always pick the top token (greedy) | 🧊 Nearly Deterministic |
 | `0.1 – 0.3` | Very focused | 🎯 Precise |
 | `0.7` | Balanced | ⚖️ Natural |
 | `1.0+` | Flatter, riskier | 🎨 Creative / chaotic |
